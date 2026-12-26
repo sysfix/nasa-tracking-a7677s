@@ -195,7 +195,7 @@ sa,10 nguong van toc: 3 km/h
 
 - Can be typed on the USB COM port, over SMS, or from the Server. Not saved: a reboot turns it off, so boot logs (before the `com_cmd` task runs) can still only be viewed on the log port.
 - Logs still go to the log port as before; the USB port only receives an extra copy.
-- Log lines go into a 4 KB ring buffer; the `usb_log` task (priority 100, created on the first `debug,1`) writes them to USB. If the PC has not opened the port or reads slowly, only this task waits; other tasks are not slowed. If the ring is full, new lines are dropped and `[USBLOG] mat <n> dong` is printed when writing resumes.
+- Log lines go into a 4 KB ring buffer; the `usb_log` task (priority 100, created on the first `debug,1`) writes them to USB. If the PC has not opened the port or reads slowly, only this task waits; other tasks are not slowed. If the ring is full, new lines are dropped and `[USBLOG] lost <n> lines` is printed when writing resumes.
 - Typed commands and logs share one port, so they can interleave on screen. Commands are still received correctly.
 
 ### Command table

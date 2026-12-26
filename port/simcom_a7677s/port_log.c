@@ -202,7 +202,7 @@ static void UsbLogTask(void *arg)
             if (!s_usbLogOn || !HAL_OS_UsbConnected()) continue;
             if (dropped) {
                 char msg[48];
-                int m = snprintf(msg, sizeof(msg), "[USBLOG] mat %lu dong\r\n", (unsigned long)dropped);
+                int m = snprintf(msg, sizeof(msg), "[USBLOG] lost %lu lines\r\n", (unsigned long)dropped);
                 if (m > 0) HAL_USBCOM_Write((const uint8_t *)msg, (uint32_t)m);
             }
             HAL_USBCOM_Write(chunk, n);
