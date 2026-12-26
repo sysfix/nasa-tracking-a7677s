@@ -1,8 +1,8 @@
 /**
  * @file    port_sms.c
- * @brief   HAL_SMS: cau hinh modem SMS, URC tin nhan, doc / gui / xoa -- SIMCom A7677S OpenSDK
+ * @brief   HAL_SMS: SMS modem config, message URC, read / send / delete -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"

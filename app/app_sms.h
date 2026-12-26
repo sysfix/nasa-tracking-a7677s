@@ -2,23 +2,23 @@
 #define APP_SMS_H
 
 /**
- * Khởi tạo dữ liệu và cấu hình ban đầu cho module SMS.
+ * Initialize data and default configuration for the SMS module.
  */
 void SMS_Init(void);
-/* Retry CNMI/text mode khi SIM sẵn sàng (gọi từ SmsReceiverTask) */
+/* Retry CNMI/text mode when the SIM is ready (called from SmsReceiverTask) */
 int SMS_EnsureReady(void);
 
 /**
- * Thực thi lệnh nhận được từ SMS hoặc Server.
- * @param body Nội dung lệnh đã lọc bỏ khoảng trắng thừa.
- * @param src Nguồn gửi lệnh ("SMS", "SMS_FLASH", "SERVER").
+ * Execute a command received from SMS or the Server.
+ * @param body Command body with extra whitespace stripped.
+ * @param src Command source ("SMS", "SMS_FLASH", "SERVER").
  */
 void SMS_Command_Execute(const char *body, const char *src);
 
 /**
- * Phân tích phần thân tin nhắn SMS và gọi hàm thực thi lệnh tương ứng.
- * @param payload Toàn bộ nội dung tin nhắn nhận được từ URC.
- * @param source Nguồn gốc tin nhắn để log debug.
+ * Parse the SMS message body and call the matching command handler.
+ * @param payload Full message content received from the URC.
+ * @param source Message origin for debug logging.
  */
 void SMS_ExtractAndExecuteSmsBody(const char *payload, const char *source);
 

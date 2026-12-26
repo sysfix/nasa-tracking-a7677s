@@ -113,7 +113,7 @@ typedef struct {
 typedef struct {
 	UINT8 ReportType;
 	UINT8 ReportLength;
-	UINT8 TotalMsgNumber;//OBM分多次送消息，如果消息长度大于0x40
+	UINT8 TotalMsgNumber;// OBM sends the message in multiple parts if the message length is greater than 0x40
 	UINT8 MsgIndex;  //Current Msg Index
 	ExMessageData ReportData;
 } ExMessageReport, *pExMessageReport;
@@ -133,7 +133,7 @@ typedef struct {
 typedef struct {
 	 UINT8 ReportType;
 	 UINT8 ReportLength;
-	 UINT8 TotalMsgNumber;  //OBM分多次送消息，如果消息长度大于0x40
+	 UINT8 TotalMsgNumber;  // OBM sends the message in multiple parts if the message length is greater than 0x40
 	 UINT8 MsgIndex;    //Current Msg Index
 	 UEInfo  ReportData;
 } Ex2MessageReport, *pEx2MessageReport;

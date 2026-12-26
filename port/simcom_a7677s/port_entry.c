@@ -1,13 +1,13 @@
 /**
  * @file    port_entry.c
- * @brief   Điểm vào ứng dụng của SIMCom OpenSDK (A7677S)
+ * @brief   SIMCom OpenSDK application entry (A7677S)
  *
- * Kernel tìm bảng userSpaceEntry trong section .userSpaceRegTable rồi tạo task
- * userSpaceMain chạy userSpace_Main(). Ở đây chỉ nạp bảng hàm SDK (ApiMapInit)
- * rồi chuyển sang APP_Main() của ứng dụng.
+ * The kernel finds the userSpaceEntry table in section .userSpaceRegTable then creates the
+ * userSpaceMain task that runs userSpace_Main(). Here only the SDK function table is loaded (ApiMapInit)
+ * then control is passed to the application's APP_Main().
  *
- * Khi nâng SDK: đối chiếu userSpaceEntry_t và ApiMapInit trong sc_lib/<module>/inc/api_map.h
- * (và mẫu sc_application.c của SDK mới) với file này.
+ * When upgrading the SDK: compare userSpaceEntry_t and ApiMapInit in sc_lib/<module>/inc/api_map.h
+ * (and the new SDK's sc_application.c sample) against this file.
  */
 
 #include <stddef.h>

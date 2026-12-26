@@ -2,17 +2,17 @@
 	************************************************************
 	************************************************************
 	************************************************************
-		文件名： 	base64.c
+		File name: 	base64.c
 
-		作者：
+		Author:
 
-		日期： 		2019-08-01
+		Date: 		2019-08-01
 
-		版本： 		V1.0
+		Version: 		V1.0
 
-		说明： 		Base64编解码
+		Description: 		Base64 encode/decode
 
-		修改记录：
+		Change log:
 	************************************************************
 	************************************************************
 	************************************************************
@@ -20,7 +20,7 @@
 
 #include "onenet_base64.h"
 
-//C库
+// C library
 #include <stdint.h>
 #include <stdio.h>
 
@@ -60,19 +60,19 @@ static const unsigned char base64_dec_map[128] =
 
 /*
 ************************************************************
-*	函数名称：	BASE64_Encode
+*	Function name:	BASE64_Encode
 *
-*	函数功能：	Base64编码
+*	Function:	Base64 encode
 *
-*	入口参数：	dst：保存数据的缓存区
-*				dlen：保存数据的缓存区长度
-*				olen：记录写入的字节
-*				src：输入数据
-*				slen：输入数据的长度
+*	Input parameters:	dst: buffer that stores the output data
+*				dlen: length of the output buffer
+*				olen: number of bytes written
+*				src: input data
+*				slen: length of the input data
 *
-*	返回参数：	0-成功	其他-失败
+*	Return value:	0-success	other-failure
 *
-*	说明：		
+*	Notes:		
 ************************************************************
 */
 int BASE64_Encode(unsigned char *dst, size_t dlen, size_t *olen,
@@ -144,19 +144,19 @@ int BASE64_Encode(unsigned char *dst, size_t dlen, size_t *olen,
 
 /*
 ************************************************************
-*	函数名称：	BASE64_Decode
+*	Function name:	BASE64_Decode
 *
-*	函数功能：	Base64解码
+*	Function:	Base64 decode
 *
-*	入口参数：	dst：保存数据的缓存区
-*				dlen：保存数据的缓存区长度
-*				olen：记录写入的字节
-*				src：输入数据
-*				slen：输入数据的长度
+*	Input parameters:	dst: buffer that stores the output data
+*				dlen: length of the output buffer
+*				olen: number of bytes written
+*				src: input data
+*				slen: length of the input data
 *
-*	返回参数：	0-成功	其他-失败
+*	Return value:	0-success	other-failure
 *
-*	说明：		
+*	Notes:		
 ************************************************************
 */
 int BASE64_Decode(unsigned char *dst, size_t dlen, size_t *olen,

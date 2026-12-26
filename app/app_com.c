@@ -1,15 +1,15 @@
 /**
  * @file app_com.c
- * @brief CẤU HÌNH QUA CỔNG COM ẢO USB
+ * @brief CONFIGURATION OVER USB VIRTUAL COM
  *
- * Cắm cáp USB, mở cổng "AT Port" của module bằng terminal (PuTTY, Hercules...),
- * gõ lệnh giống SMS rồi Enter, ví dụ "sa,29" hoặc "na,1,103.27.60.10,9999".
- * Dòng lệnh chuyển cho CMD_Execute() với nguồn "COM": không cần số điện thoại
- * và bỏ qua khóa cấu hình (lệnh 40), vì phải cắm dây trực tiếp vào thiết bị.
+ * Plug in USB, open the module "AT Port" with a terminal (PuTTY, Hercules...),
+ * type commands the same way as SMS then Enter, e.g. "sa,29" or "na,1,103.27.60.10,9999".
+ * Command lines go to CMD_Execute() with source "COM": no phone number needed
+ * and the config lock (cmd 40) is skipped, because a cable must be plugged directly into the device.
  *
- * Khi đã đăng ký, cổng AT USB chuyển dữ liệu cho firmware; dòng bắt đầu bằng
- * "AT" được chuyển tiếp cho bộ xử lý AT của module nên lệnh AT vẫn dùng được.
- * Module không ngủ khi đang cắm USB nên luôn cấu hình được.
+ * Once registered, the USB AT port forwards data to the firmware; lines starting with
+ * "AT" are forwarded to the module AT handler so AT commands still work.
+ * The module does not sleep while USB is connected, so configuration is always possible.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -23,7 +23,7 @@
 
 #define COM_LINE_MAX 256
 
-static uint8_t      s_comTaskStack[1024 * 8]; /* CMD_Execute dùng ~2 KB stack, như SmsRecvTask */
+static uint8_t      s_comTaskStack[1024 * 8]; /* CMD_Execute uses ~2 KB stack, like SmsRecvTask */
 static HalTaskRef_t s_comTaskRef = NULL;
 static int          s_rxLogged = 0;
 
@@ -36,7 +36,7 @@ static void ComWriteStr(const char *s)
 static void ComReply(const char *reply, void *ctx)
 {
     (void)ctx;
-    if (!HAL_LOG_GetUsbMirror()) HAL_LOG("[COM] reply: %s", reply); /* debug,1: khỏi in 2 lần */
+    if (!HAL_LOG_GetUsbMirror()) HAL_LOG("[COM] reply: %s", reply); /* debug,1: avoid printing twice */
     ComWriteStr(reply);
     ComWriteStr("\r\n");
 }
@@ -83,7 +83,7 @@ static void ComTask(void *arg)
 
     for (;;) {
         n = HAL_USBCOM_Read(rx, sizeof(rx), HAL_OS_WAIT_FOREVER);
-        if (!s_rxLogged && n > 0) { /* chỉ log lần đầu: mỗi phím một dòng log thì rối khi debug,1 */
+        if (!s_rxLogged && n > 0) { /* log only the first time: one log line per key is noisy with debug,1 */
             uint32_t cb; int cbLen, cbRead;
             HAL_USBCOM_GetStats(&cb, &cbLen, &cbRead);
             HAL_LOG("[COM] first rx %d byte (cb=%lu len=%d read=%d)", n,

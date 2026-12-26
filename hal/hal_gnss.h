@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-/** Struct thoi gian chuan hoa */
+/** Normalized time struct */
 typedef struct {
     uint16_t tm_year;
     uint8_t  tm_mon;
@@ -22,83 +22,83 @@ typedef struct {
 } HalDateTime_t;
 
 /**
- * Callback nhan tung dong URC GNSS tho (vd "+CGNSSINFO: ..."), goi tu gnss_task.
- * Chuoi chi hop le trong luc goi; ung dung tu phan tich.
+ * Callback receiving each raw GNSS URC line (e.g. "+CGNSSINFO: ..."), called from gnss_task.
+ * The string is valid only during the call; the application parses it.
  */
 typedef void (*HalGnssLineCb_t)(const char *line);
 
-/** Dang ky callback nhan dong URC GNSS. Goi truoc HAL_GNSS_UrcListenerStart. NULL = bo dang ky. */
+/** Register the GNSS URC line callback. Call before HAL_GNSS_UrcListenerStart. NULL = unregister. */
 void HAL_GNSS_SetLineCallback(HalGnssLineCb_t cb);
 
-/** Tao gnss_task: bat GNSS, dang ky URC, dua tung dong vao callback da dang ky. */
+/** Create gnss_task: power on GNSS, register URC, deliver each line to the registered callback. */
 void HAL_GNSS_UrcListenerStart(void);
 
 /**
- * @brief  Chon he ve tinh: 1 = GPS+BeiDou+QZSS, 2 = BeiDou, 3 = GPS+QZSS.
- *         Goi truoc HAL_GNSS_UrcListenerStart thi ap dung luc bat GNSS;
- *         goi khi GNSS dang chay thi ap dung ngay.
- * @return 0 = OK (hoac da ghi nho de ap dung luc bat), -1 = sai gia tri / chip tu choi.
+ * @brief  Select constellation: 1 = GPS+BeiDou+QZSS, 2 = BeiDou, 3 = GPS+QZSS.
+ *         If called before HAL_GNSS_UrcListenerStart, applied when GNSS is powered on;
+ *         if called while GNSS is running, applied immediately.
+ * @return 0 = OK (or remembered for apply at power-on), -1 = invalid value / chip rejected.
  */
 int HAL_GNSS_SetMode(int mode);
 
-/** @return che do chip dang dung (1..3), -1 neu GNSS chua bat */
+/** @return constellation mode currently in use (1..3), -1 if GNSS is not powered on */
 int HAL_GNSS_GetMode(void);
 
 /**
- * @brief  Che do giu tinh cua chip ($CFGDYN,h02,1,<nguong>): toc do duoi nguong
- *         thi chip giu nguyen vi tri, chong troi khi dung yen. 0 = tat.
- *         Chip UC6228CI khong luu lenh nay nen phai gui lai moi lan bat GNSS.
- * @param  cmPerSec nguong toc do (cm/s), 0..1000
- * @return 0 = OK / da ghi nho, -1 = sai gia tri hoac chip tu choi
+ * @brief  Chip static-hold mode ($CFGDYN,h02,1,<threshold>): below the speed threshold
+ *         the chip holds position, preventing drift while stationary. 0 = off.
+ *         UC6228CI does not persist this command, so it must be resent every time GNSS is powered on.
+ * @param  cmPerSec speed threshold (cm/s), 0..1000
+ * @return 0 = OK / remembered, -1 = invalid value or chip rejected
  */
 int HAL_GNSS_SetStaticHold(int cmPerSec);
 
 /**
- * @brief  Yeu cau tai du lieu AGPS (chay nen, khong chan task goi).
- *         Can co mang va gio he thong hop le. Nha san xuat khuyen khong qua
- *         12 lan / ngay: goi day hon co the lam treo he thong.
- * @return 0 = da dua vao hang doi, -1 = GNSS chua bat / dang tai
+ * @brief  Request AGPS data download (runs in the background, does not block the caller).
+ *         Requires network and a valid system time. Manufacturer recommends no more than
+ *         12 times / day: calling more often can hang the system.
+ * @return 0 = queued, -1 = GNSS not powered on / download in progress
  */
 int HAL_GNSS_AgpsRequest(void);
 
 /**
- * @brief  Giam sat GNSS: chip gui URC moi giay ke ca khi khong co fix; khong co
- *         URC nao qua `sec` giay thi gnss_task tat roi bat lai GNSS. Mac dinh 60.
+ * @brief  GNSS supervision: the chip sends a URC every second even without a fix; if no
+ *         URC arrives for `sec` seconds, gnss_task powers GNSS off then on. Default 60.
  * @return 0 = OK, -1 = sec < 10
  */
 int HAL_GNSS_SetNoUrcRestartSec(int sec);
 
-/** @return so giay tu lan cuoi vong lap gnss_task chay (0 = chua chay); de canh task treo */
+/** @return seconds since gnss_task last ran its loop (0 = not started); used to watch for a hung task */
 uint32_t HAL_GNSS_GetTaskAliveAgeSec(void);
 
 /**
- * @brief  Yeu cau tat (0) / bat (1) GNSS de tiet kiem dien khi ngu. gnss_task
- *         thuc hien trong vong 10 giay; trong luc tat khong tu bat lai vi im
- *         lang. Bat lai thi cau hinh lai tu dau (he ve tinh, giu tinh, URC).
+ * @brief  Request GNSS power off (0) / on (1) to save power while sleeping. gnss_task
+ *         applies it within 10 seconds; while powered off it does not auto-restart because of
+ *         silence. Powering back on reconfigures from scratch (constellation, static hold, URC).
  */
 void HAL_GNSS_SetPower(int on);
 
-/** @return 1 = chip GNSS dang bat */
+/** @return 1 = GNSS chip is powered on */
 int  HAL_GNSS_IsPowered(void);
 
-/** Ket qua mot lan hoi vi tri LBS (tram phat song) */
+/** Result of one LBS (cell-tower) position query */
 typedef struct {
-    int    ok;         /**< 1 = co vi tri, 0 = loi */
-    int    errCode;    /**< ret_code cua AT+CLBS (0 = OK), -1 = API loi, -2 = het gio */
-    double lat;        /**< do thap phan */
+    int    ok;         /**< 1 = position available, 0 = error */
+    int    errCode;    /**< AT+CLBS ret_code (0 = OK), -1 = API error, -2 = timeout */
+    double lat;        /**< decimal degrees */
     double lon;
-    int    accM;       /**< do chinh xac (m) */
+    int    accM;       /**< accuracy (m) */
 } HalLbsResult_t;
 
 /**
- * @brief  Hoi vi tri LBS (sAPI_LocGet type 1), chay trong task rieng, khong chan
- *         task goi. Can mang du lieu. Ket qua lay bang HAL_LBS_GetResult.
- * @param  timeoutSec thoi gian cho ket qua toi da
- * @return 0 = da dua vao hang doi, -1 = dang hoi / khong tao duoc task
+ * @brief  Query LBS position (sAPI_LocGet type 1), runs in a dedicated task, does not block
+ *         the caller. Requires a data network. Result is retrieved with HAL_LBS_GetResult.
+ * @param  timeoutSec maximum wait for the result
+ * @return 0 = queued, -1 = query in progress / could not create task
  */
 int HAL_LBS_Request(uint32_t timeoutSec);
 
-/** @return 1 = co ket qua moi (da ghi vao out va xoa), 0 = chua co */
+/** @return 1 = new result available (written to out and cleared), 0 = none yet */
 int HAL_LBS_GetResult(HalLbsResult_t *out);
 
 int HAL_GNSS_GetRtc(HalDateTime_t *rtc);

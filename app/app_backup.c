@@ -2,17 +2,17 @@
  * @file app_backup.c
  * @brief Offline Backup Storage module -- NASA Tracking
  *
- * Luu y: File nay KHONG #include simcom_api.h truc tiep.
- * Moi tuong tac xuyet suot QOS / File / Mutex qua HAL layer.
+ * Note: This file does NOT #include simcom_api.h directly.
+ * All QOS / File / Mutex interaction goes through the HAL layer.
  *
- * Bo cuc SPI Flash (EN25QH64A, 8MB):
- *   Sector 0..1 : cau hinh (app_cfg.c)
- *   Sector 2..3 : journal header (256 slot x 32 byte, 2 sector luan phien)
- *   Sector 4..  : vong ban ghi, moi o 128 byte = BackupRecord_t + magic + seq + CRC
+ * SPI Flash layout (EN25QH64A, 8MB):
+ *   Sector 0..1 : config (app_cfg.c)
+ *   Sector 2..3 : journal header (256 slots x 32 bytes, 2 alternating sectors)
+ *   Sector 4..  : record ring, each slot 128 bytes = BackupRecord_t + magic + seq + CRC
  *
- * Moi ban ghi tu mo ta (seq + CRC) nen header chi la diem moc (checkpoint):
- * khi khoi dong, head duoc do tiep tu diem moc theo seq (roll-forward). Nho do
- * reset/mat dien luc dang mat mang khong lam mat ban ghi da ghi xuong flash.
+ * Each record is self-describing (seq + CRC) so the header is only a checkpoint:
+ * at boot, head is rolled forward from the checkpoint by seq. That way
+ * reset/power loss while offline does not lose records already written to flash.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -27,12 +27,12 @@
 #include <stdio.h>
 #include <string.h>
 
-/* ---- EFS (du phong khi khong co SPI flash) ---- */
-#define EFS_HDR_MAGIC           0x52323643u /* 'R26C' -- v2: header 24 byte */
-#define EFS_HDR_MAGIC_LEGACY    0x52323642u /* 'R26B' -- v1: header 20 byte */
+/* ---- EFS (fallback when SPI flash is absent) ---- */
+#define EFS_HDR_MAGIC           0x52323643u /* 'R26C' -- v2: 24-byte header */
+#define EFS_HDR_MAGIC_LEGACY    0x52323642u /* 'R26B' -- v1: 20-byte header */
 
 /* ---- SPI Flash ---- */
-#define FLASH_HDR_MAGIC         0x52323644u /* 'R26D' -- v3: ban ghi co seq + CRC */
+#define FLASH_HDR_MAGIC         0x52323644u /* 'R26D' -- v3: records have seq + CRC */
 #define FLASH_SLOT_MAGIC        0x52454331u /* 'REC1' */
 #define FLASH_HDR_FIRST_SECTOR  2
 #define FLASH_HDR_SECTORS       2
@@ -48,9 +48,9 @@
 #define FLASH_RECS_PER_SECTOR   (EN25_SECTOR_SIZE / FLASH_RECORD_SIZE) /* 32 */
 #define FLASH_LOG_SECTORS       (FLASH_MAX_RECORDS / FLASH_RECS_PER_SECTOR)
 
-#define BACKUP_HDR_FLUSH_PUSHES 16  /* luu diem moc sau moi N ban ghi */
-#define BACKUP_WRITE_RETRIES    3   /* so o hong lien tiep truoc khi bo ban ghi */
-#define BACKUP_PEEK_MAX_SKIP    64  /* so o hong toi da bo qua trong 1 lan Peek */
+#define BACKUP_HDR_FLUSH_PUSHES 16  /* save checkpoint after every N records */
+#define BACKUP_WRITE_RETRIES    3   /* consecutive bad slots before dropping the record */
+#define BACKUP_PEEK_MAX_SKIP    64  /* max bad slots skipped in one Peek */
 
 typedef struct {
     uint32_t magic;
@@ -65,20 +65,20 @@ typedef struct {
     uint32_t magic;
     uint32_t head;   /* write index */
     uint32_t tail;   /* read index */
-    uint32_t count;  /* so o tu tail den head (ke ca o hong) */
-    uint32_t seq;    /* so thu tu journal header */
-    uint32_t recSeq; /* seq cua ban ghi ke tiep se ghi tai head */
+    uint32_t count;  /* slot count from tail to head (including bad slots) */
+    uint32_t seq;    /* journal header sequence number */
+    uint32_t recSeq; /* seq of the next record to write at head */
     uint32_t crc32;
 } FlashHdr_t;
 
 typedef struct {
     BackupRecord_t rec;
     uint32_t magic;
-    uint32_t seq;    /* tang dan theo tung ban ghi */
+    uint32_t seq;    /* increments per record */
     uint32_t crc32;
 } FlashSlot_t;
 
-/* Manh khung van ban, nam de len vung du lieu cua BackupRecord_t (truoc truong `used`) */
+/* Text-frame chunk, overlaid on BackupRecord_t data (before the `used` field) */
 #define TEXT_CHUNK_DATA         92
 #define TEXT_MAX_PARTS          ((BACKUP_TEXT_MAX + TEXT_CHUNK_DATA - 1) / TEXT_CHUNK_DATA)
 #define TEXT_PEEK_MAX_SLOTS     64
@@ -86,7 +86,7 @@ typedef struct {
 typedef struct {
     uint8_t part;    /* 0..parts-1 */
     uint8_t parts;
-    uint8_t len;     /* so byte van ban trong manh nay */
+    uint8_t len;     /* text bytes in this chunk */
     uint8_t rsv;
     char    text[TEXT_CHUNK_DATA];
 } TextChunk_t;
@@ -98,7 +98,7 @@ typedef char BackupRecFits128[(sizeof(FlashSlot_t) <= FLASH_RECORD_SIZE) ? 1 : -
 typedef char BackupTextChunkFits[(sizeof(TextChunk_t) <= offsetof(BackupRecord_t, used)) ? 1 : -1];
 typedef char BackupRingSectorAligned[(FLASH_MAX_RECORDS % FLASH_RECS_PER_SECTOR == 0) ? 1 : -1];
 
-/* Trang thai hang doi (dung chung cho ca 2 che do luu) */
+/* Queue state (shared by both storage modes) */
 static uint32_t    s_head = 0;
 static uint32_t    s_tail = 0;
 static uint32_t    s_count = 0;
@@ -107,16 +107,16 @@ static uint32_t    s_lastStoreTick = 0;
 static int         s_inited = 0;
 static int         s_hdrDirty = 0;
 static int         s_useFlashStorage = 0;
-static int         s_mediaFail = 0;   /* 1 = lan ghi gan nhat vao noi luu dang dung bi loi */
+static int         s_mediaFail = 0;   /* 1 = last write to the current storage failed */
 
-/* Rieng cho SPI flash */
+/* SPI flash only */
 static uint32_t    s_recSeq = 1;
 static uint32_t    s_hdrSeq = 0;
 static uint32_t    s_hdrSlot = FLASH_HDR_SLOTS - 1;
 static uint32_t    s_pushSinceFlush = 0;
 static uint32_t    s_writeErrCount = 0;
 
-/* Rieng cho EFS */
+/* EFS only */
 static uint32_t    s_efsRecBase = EFS_HDR_SIZE;
 
 static HalMutexRef_t s_bakMutex = NULL;
@@ -159,7 +159,7 @@ static int SlotValid(const FlashSlot_t *slot)
             slot->crc32 == Crc32((const uint8_t *)slot, offsetof(FlashSlot_t, crc32))) ? 1 : 0;
 }
 
-/** Doc 1 o. @param blank [out] 1 neu o con trong (toan 0xFF). @return 0 neu doc duoc */
+/** Read 1 slot. @param blank [out] 1 if the slot is empty (all 0xFF). @return 0 if read succeeded */
 static int ReadSlot(uint32_t index, FlashSlot_t *slot, int *blank)
 {
     uint8_t raw[FLASH_RECORD_SIZE];
@@ -222,7 +222,7 @@ static int Backup_SaveHeaderToFlash(void)
         uint32_t nextSlot = (s_hdrSlot + 1) % FLASH_HDR_SLOTS;
         uint32_t addr = FLASH_HDR_BASE_ADDR + nextSlot * FLASH_HDR_SLOT_SIZE;
 
-        /* Sang sector moi thi xoa no; sector con lai van giu header hop le */
+        /* Entering a new sector erases it; the other sector still holds a valid header */
         if ((nextSlot % FLASH_HDR_SLOTS_PER_SEC) == 0) {
             if (EN25_EraseSector(addr) != 0) return -1;
         }
@@ -249,9 +249,9 @@ static int Backup_SaveHeaderToFlash(void)
 }
 
 /**
- * Do tiep head tu diem moc: nhan cac ban ghi da ghi sau lan luu header cuoi.
- * Ban ghi ke tiep phai co dung seq mong doi; cac o hong / o trong (lenh ghi bi
- * flash bo qua) nam truoc no duoc tinh la lo trong, toi da 1 sector.
+ * Roll head forward from the checkpoint: accept records written after the last header save.
+ * The next record must have the expected seq; bad / empty slots (write ignored by
+ * flash) before it are counted as holes, at most 1 sector.
  */
 static void Backup_RollForward(void)
 {
@@ -282,7 +282,7 @@ static void Backup_RollForward(void)
     }
 }
 
-/** Khong co header: dung lai hang doi tu chinh cac ban ghi tren flash */
+/** No header: rebuild the queue from the records themselves on flash */
 static void Backup_RebuildFromScan(void)
 {
     FlashSlot_t slot;
@@ -320,7 +320,7 @@ static void Backup_RebuildFromScan(void)
     s_count = (s_head + FLASH_MAX_RECORDS - s_tail) % FLASH_MAX_RECORDS;
     s_recSeq = maxSeq + 1;
     if (s_count == 0) {
-        /* Vong da day: sector tai head se bi xoa o lan ghi toi */
+        /* Ring is full: the sector at head will be erased on the next write */
         s_tail = (s_tail + FLASH_RECS_PER_SECTOR) % FLASH_MAX_RECORDS;
         s_count = FLASH_MAX_RECORDS - FLASH_RECS_PER_SECTOR;
     }
@@ -340,7 +340,7 @@ static void Backup_PushToFlash(const BackupRecord_t *rec)
         int blank = 0;
 
         if ((s_head % FLASH_RECS_PER_SECTOR) == 0) {
-            /* Sector sap xoa con chua ban ghi chua gui -> bo chung khoi hang doi */
+            /* Sector about to be erased still holds unsent records -> drop them from the queue */
             if (s_count > FLASH_MAX_RECORDS - FLASH_RECS_PER_SECTOR) {
                 uint32_t drop = s_count - (FLASH_MAX_RECORDS - FLASH_RECS_PER_SECTOR);
                 s_tail = (s_tail + drop) % FLASH_MAX_RECORDS;
@@ -353,7 +353,7 @@ static void Backup_PushToFlash(const BackupRecord_t *rec)
                 return;
             }
         } else {
-            /* NOR khong ghi de duoc: o da co du lieu (ghi do truoc do) thi bo qua */
+            /* NOR cannot overwrite: skip a slot that already has data (previous partial write) */
             if (ReadSlot(s_head, &chk, &blank) != 0) {
                 HAL_LOG("[Backup] Read 0x%06X fail, skip push", (unsigned)addr);
                 s_mediaFail = 1;
@@ -388,7 +388,7 @@ static void Backup_PushToFlash(const BackupRecord_t *rec)
             return;
         }
 
-        /* Ghi/doc lai sai: de lai o hong, thu o ke tiep */
+        /* Write/readback mismatch: leave the bad slot, try the next */
         HAL_LOG("[Backup] Write 0x%06X verify fail", (unsigned)addr);
         s_writeErrCount++;
         s_head = (s_head + 1) % FLASH_MAX_RECORDS;
@@ -402,7 +402,7 @@ static void Backup_PushToFlash(const BackupRecord_t *rec)
 
 /* =============================== EFS ====================================== */
 
-/** Mo file backup de doc/ghi ma KHONG xoa noi dung cu; chua co thi tao moi */
+/** Open backup file for read/write WITHOUT erasing old contents; create if missing */
 static HalFile_t EfsOpenRw(void)
 {
     HalFile_t fp = HAL_FS_Open(NASA_BACKUP_FILE, "rb+");
@@ -410,7 +410,7 @@ static HalFile_t EfsOpenRw(void)
     return fp;
 }
 
-/** @return 1 neu file EFS co header hop le (da nap vao out) */
+/** @return 1 if the EFS file has a valid header (loaded into out) */
 static int Backup_LoadHeaderFromEfs(EfsHdr_t *out, uint32_t *recBase)
 {
     HalFile_t fp = HAL_FS_Open(NASA_BACKUP_FILE, "rb");
@@ -502,7 +502,7 @@ static void Backup_PushToEfs(const BackupRecord_t *rec)
     s_hdrDirty = 1;
 }
 
-/* ============================= Chung ====================================== */
+/* ============================= Common ===================================== */
 
 static void Backup_FlushHeader(void)
 {
@@ -535,7 +535,7 @@ static void Backup_SelectStorageEngine(void)
         if (Backup_LoadHeaderFromFlash() == 0) {
             Backup_RollForward();
         } else {
-            /* Chua co header (lan dau / dinh dang cu): ghi tu dau journal */
+            /* No header yet (first run / old format): write from the start of the journal */
             s_hdrSlot = FLASH_HDR_SLOTS - 1;
             s_hdrSeq = 0;
             Backup_RebuildFromScan();
@@ -549,7 +549,7 @@ static void Backup_SelectStorageEngine(void)
             return;
         }
 
-        /* Flash rong: phat not du lieu con ton tren EFS (neu co) truoc */
+        /* Flash empty: replay leftover EFS data first (if any) */
         efsOk = Backup_LoadHeaderFromEfs(&efs, &efsBase);
         if (efsOk && efs.count > 0) {
             s_useFlashStorage = 0;
@@ -577,7 +577,7 @@ static void Backup_SelectStorageEngine(void)
         s_efsRecBase = efsBase;
     }
     {
-        /* Thu mo file truoc: khong co flash ma EFS cung loi = ca 2 bo nho hong */
+        /* Try opening the file first: no flash and EFS also fails = both memories failed */
         HalFile_t fp = EfsOpenRw();
         if (fp) {
             HAL_FS_Close(fp);
@@ -604,7 +604,7 @@ void Backup_Init(void)
             (unsigned long)s_recSeq, s_useFlashStorage);
 }
 
-/** Ghi 1 ban ghi vao che do luu dang dung. Goi khi da giu khoa. */
+/** Write 1 record to the current storage mode. Called while holding the lock. */
 static void Backup_PushLocked(const BackupRecord_t *rec)
 {
     if (s_useFlashStorage) {
@@ -614,7 +614,7 @@ static void Backup_PushLocked(const BackupRecord_t *rec)
         }
     } else {
         Backup_PushToEfs(rec);
-        /* EFS: luu header ngay de mat dien khong lam mat ban ghi vua ghi */
+        /* EFS: save header immediately so power loss does not lose the record just written */
         Backup_FlushHeader();
     }
 }
@@ -626,7 +626,7 @@ void Backup_Push(const BackupRecord_t *rec)
     BackupLock();
     Backup_Init();
     Backup_PushLocked(rec);
-    /* Vua luu 1 vi tri: Backup_OnTick khong luu trung ngay sau do */
+    /* Just stored 1 position: Backup_OnTick will not store a duplicate immediately after */
     s_lastStoreTick = GetTickNow();
     if (s_lastStoreTick == 0) s_lastStoreTick = 1;
     BackupUnlock();
@@ -667,8 +667,8 @@ int Backup_PushText(const char *text)
 }
 
 /**
- * Doc ban ghi cach tail `offset` o. Goi khi da giu khoa.
- * @return 1: hop le; 0: o hong (lo trong); -1: loi doc
+ * Read the record `offset` slots from tail. Called while holding the lock.
+ * @return 1: valid; 0: bad slot (hole); -1: read error
  */
 static int Backup_ReadAt(uint32_t offset, BackupRecord_t *out)
 {
@@ -711,15 +711,15 @@ int Backup_PeekText(char *out, uint32_t outSize, int *slots)
         int r = Backup_ReadAt(off, &rec);
 
         if (r < 0) { res = -1; break; }
-        if (r == 0) { off++; continue; }            /* o hong nam giua cac manh */
-        if (rec.used != BACKUP_KIND_TEXT) break;    /* chuoi manh bi cat ngang */
+        if (r == 0) { off++; continue; }            /* bad slot between chunks */
+        if (rec.used != BACKUP_KIND_TEXT) break;    /* chunk sequence cut short */
 
         memcpy(&ck, &rec, sizeof(ck));
         if (got == 0) {
             if (ck.part != 0 || ck.parts == 0 || ck.parts > TEXT_MAX_PARTS) { off++; break; }
             parts = ck.parts;
         } else if (ck.part != got || ck.parts != parts) {
-            break;                                  /* manh cua khung khac -> bo phan da gom */
+            break;                                  /* chunk of another frame -> drop what was assembled */
         }
         if (ck.len > TEXT_CHUNK_DATA || pos + ck.len >= outSize) { off++; break; }
 
@@ -752,7 +752,7 @@ int Backup_Peek(BackupRecord_t *out)
 
     if (s_useFlashStorage) {
         int skip;
-        /* O khong qua duoc CRC (ghi do, du lieu cu) bi bo qua, khong phat len Server */
+        /* Slots that fail CRC (partial write, old data) are skipped, not sent to the Server */
         for (skip = 0; skip < BACKUP_PEEK_MAX_SKIP && s_count > 0; skip++) {
             FlashSlot_t slot;
             if (ReadSlot(s_tail, &slot, NULL) != 0) break;
@@ -836,7 +836,7 @@ void Backup_GetStatus(int *useFlash, int *count, uint32_t *writeErrors)
 
 int Backup_GetMedia(void)
 {
-    /* Goi tu task LED moi 0,5 s: chi doc co, khong khoa / khong khoi tao */
+    /* Called from the LED task every 0.5 s: only read flags, no lock / no init */
     if (!s_inited) return EN25_IsReady() ? BACKUP_MEDIA_FLASH : BACKUP_MEDIA_EFS;
     if (s_mediaFail) return BACKUP_MEDIA_NONE;
     return s_useFlashStorage ? BACKUP_MEDIA_FLASH : BACKUP_MEDIA_EFS;
@@ -857,8 +857,8 @@ void Backup_OnTick(const BackupRecord_t *rec, uint32_t nowTick)
 
     if (rec == NULL) return;
 
-    /* Lan goi dau sau khi khoi dong chi dat moc: khong luu ban ghi thua trong
-     * luc ket noi binh thuong, ban ghi dau tien duoc luu sau 1 chu ky. */
+    /* First call after boot only sets the mark: do not store an extra record during
+     * a normal connection; the first record is stored after 1 period. */
     if (s_lastStoreTick == 0) {
         s_lastStoreTick = (nowTick != 0) ? nowTick : 1;
         return;
@@ -874,7 +874,7 @@ void Backup_Clear(void)
     BackupLock();
     Backup_Init();
     if (s_useFlashStorage) {
-        /* Giu nguyen head va recSeq: ban ghi cu phia sau khong bi nhan lai */
+        /* Keep head and recSeq: old records behind are not accepted again */
         s_tail = s_head;
         s_count = 0;
         s_hdrDirty = 1;

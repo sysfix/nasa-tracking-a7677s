@@ -42,8 +42,8 @@ struct CBinFileWtp
 {
 	FILE* m_fBinFile;
 	t_FileNameFileStructMap		m_mapFile2Struct;
-	t_FilePathWriteOffsetMap m_mapFile2PointPos;//文件指针位置 相对起始
-	UINT32		m_uFileOffset;//Bin文件总偏移
+	t_FilePathWriteOffsetMap m_mapFile2PointPos;// File pointer position relative to the start
+	UINT32		m_uFileOffset;// Total offset of the Bin file
 	TCHAR		m_strBinFilePath[MAX_FILE_LENGTH];
 	BOOL		m_bHaveInitForFbfDown;
 };

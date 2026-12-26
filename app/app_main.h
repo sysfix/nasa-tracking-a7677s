@@ -1,13 +1,13 @@
 /**
  * @file    app_main.h
- * @brief   Điểm khởi động của ứng dụng, gọi từ port/<chip>/port_entry.c
+ * @brief   Application entry point, called from port/<chip>/port_entry.c
  */
 #ifndef APP_MAIN_H
 #define APP_MAIN_H
 
 /**
- * Khởi tạo ứng dụng và tạo các task. Gọi một lần, sau khi SDK đã sẵn sàng
- * (trên SIMCom: sau ApiMapInit). Hàm trả về sau khi tạo xong các task.
+ * Initialize the application and create tasks. Called once after the SDK is ready
+ * (on SIMCom: after ApiMapInit). Returns after the tasks have been created.
  */
 void APP_Main(void);
 

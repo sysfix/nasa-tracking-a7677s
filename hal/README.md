@@ -1,10 +1,10 @@
 # HAL (Hardware Abstraction Layer) Architecture & Portability Guide
 
-Hệ thống **HAL Abstraction Layer** giúp ứng dụng **NASA Tracking** tách biệt 100% mã nguồn ứng dụng (thư mục `app/`: `app_main.c`, `app_*.c`, `drv_*.c`) khỏi SDK của nhà sản xuất phần cứng (SIMCom OpenSDK).
+The **HAL Abstraction Layer** lets the **NASA Tracking** application keep 100% of application source (directory `app/`: `app_main.c`, `app_*.c`, `drv_*.c`) separate from the hardware vendor SDK (SIMCom OpenSDK).
 
 ---
 
-## 🏛️ Kiến Trúc Hệ Thống (Architecture)
+## System architecture
 
 ```
 +-------------------------------------------------------------------+
@@ -25,7 +25,7 @@ Hệ thống **HAL Abstraction Layer** giúp ứng dụng **NASA Tracking** tác
 +-------------------------------------------------------------------+
                                   |
                +------------------+------------------+
-               | (Giao diện chuẩn / Non-SDK)         |
+               | (standard interface / Non-SDK)      |
                v                                     v
 +-----------------------------+     +-------------------------------+
 | port/simcom_a7677s/         |     | port/quectel_xxx/             |
@@ -36,64 +36,64 @@ Hệ thống **HAL Abstraction Layer** giúp ứng dụng **NASA Tracking** tác
 
 ---
 
-## 📋 Danh Sách Module API HAL
+## HAL API modules
 
-| Interface Header | Chức Năng Bọc | Trách Nhiệm |
+| Interface Header | Wrapped function | Responsibility |
 |---|---|---|
-| `hal/hal_log.h` | Log Debug | Bọc hàm in log qua UART debug (`HAL_LOG`) |
-| `hal/hal_os.h` | RTOS Core | Tạo Task, Delay, Mutex, Reset hệ thống, Ticks |
-| `hal/hal_gpio.h` | Digital I/O | Cấu hình Input/Output, Đọc/Ghi trạng thái Pin, Pull-up/down |
+| `hal/hal_log.h` | Debug log | Wrap log printing over the debug UART (`HAL_LOG`) |
+| `hal/hal_os.h` | RTOS Core | Create Task, Delay, Mutex, system Reset, Ticks |
+| `hal/hal_gpio.h` | Digital I/O | Configure Input/Output, Read/Write pin state, Pull-up/down |
 | `hal/hal_net.h` | TCP & Cell Network | PDP Activation, TCP Connect/Send/Recv non-blocking, CSQ, IMEI/ICCID |
-| `hal/hal_gnss.h` | GNSS/GPS | Đọc RTC, Bật/Tắt GNSS, Lắng nghe URC định vị qua Callback |
-| `hal/hal_spi.h` | SPI Bus | Cấu hình SPI, Truyền/Nhận buffer cho Flash NOR |
-| `hal/hal_i2c.h` | I2C Bus | Cấu hình kênh I2C, Đọc/Ghi thanh ghi 8 bit (cảm biến gia tốc LIS3DSH) |
-| `hal/hal_fs.h` | File System | Đọc/Ghi/Xóa file trên bộ nhớ Flash nội (EFS) |
-| `hal/hal_sms.h` | Short Message | Cấu hình CNMI, Đọc/Xóa/Gửi SMS, Nhận URC SMS |
-| `hal/hal_adc.h` | ADC | Đọc điện áp thực tế tại chân ADC (mV), ví dụ ADC1/ADC.PWR |
-| `hal/hal_usbcom.h` | USB COM ảo | Nhận / gửi dữ liệu trên cổng AT USB (cấu hình bằng lệnh `na` / `sa`) |
+| `hal/hal_gnss.h` | GNSS/GPS | Read RTC, Enable/Disable GNSS, Listen for positioning URCs via Callback |
+| `hal/hal_spi.h` | SPI Bus | Configure SPI, Transmit/Receive buffers for NOR Flash |
+| `hal/hal_i2c.h` | I2C Bus | Configure I2C channel, Read/Write 8-bit registers (LIS3DSH accelerometer) |
+| `hal/hal_fs.h` | File System | Read/Write/Delete files on internal Flash (EFS) |
+| `hal/hal_sms.h` | Short Message | Configure CNMI, Read/Delete/Send SMS, Receive SMS URCs |
+| `hal/hal_adc.h` | ADC | Read actual voltage at an ADC pin (mV), for example ADC1/ADC.PWR |
+| `hal/hal_usbcom.h` | USB virtual COM | Receive / send data on the USB AT port (configured with `na` / `sa` commands) |
 
 ---
 
-## 🔄 Hướng Dẫn Chi Tiết Khi Chuyển Sang Chip Mới (Porting Guide)
+## Porting guide: moving to a new chip
 
-Khi chuyển từ **SIMCom A7677S** sang bất kỳ dòng Chip / Modem khác (ví dụ: Quectel EC600S, Fibocom L610, ESP32, STM32 Cellular...):
+When moving from **SIMCom A7677S** to any other chip / modem family (for example Quectel EC600S, Fibocom L610, ESP32, STM32 Cellular...):
 
-### ⚠️ QUY TẮC VÀNG:
-1. **KHÔNG** chỉnh sửa bất kỳ file `hal/*.h` nào (trừ khi bổ sung API mới cho toàn bộ dự án).
-2. **KHÔNG** chỉnh sửa bất kỳ file ứng dụng nào trong `app/`.
-3. Code trong `port/` **KHÔNG** gọi hàm hay include header của `app/` (ngoại lệ duy nhất: `port_entry.c` gọi `APP_Main()`). Dữ liệu đi lên app qua callback mà app đăng ký, ví dụ `HAL_GNSS_SetLineCallback()`.
+### Golden rules
+1. **Do not** edit any `hal/*.h` file (unless adding a new API for the whole project).
+2. **Do not** edit any application file in `app/`.
+3. Code in `port/` **does not** call functions or include headers from `app/` (the only exception: `port_entry.c` calls `APP_Main()`). Data goes up to the app through callbacks that the app registers, for example `HAL_GNSS_SetLineCallback()`.
 
-### 📝 BƯỚC 1: Tạo File Implement Cho Chip Mới
-Tạo thư mục port mới cạnh `port/simcom_a7677s/`, ví dụ:
+### Step 1: Create implementation files for the new chip
+Create a new port directory next to `port/simcom_a7677s/`, for example:
 ```bash
 port/quectel_ec600s/port_entry.c, port_os.c, port_net.c, ... , board_pins.h
 ```
 
-### 📝 BƯỚC 2: Triển Khai Các Hàm Trong Contract
-Thư mục port mới cũng phải có điểm vào theo cách của SDK mới (xem mẫu `port/simcom_a7677s/port_entry.c`): khởi tạo SDK xong thì gọi `APP_Main()` (khai báo trong `app/app_main.h`).
+### Step 2: Implement the contract functions
+The new port directory must also have an entry point in the new SDK’s style (see the sample `port/simcom_a7677s/port_entry.c`): after SDK init, call `APP_Main()` (declared in `app/app_main.h`).
 
-Trong các file `port_*.c` của chip mới (chia nhóm như `port/simcom_a7677s/`), `#include` các header của Chip mới (ví dụ: `ql_api_*.h`) và implement lại toàn bộ các hàm thuộc contract `hal/*.h`:
+In the new chip’s `port_*.c` files (grouped like `port/simcom_a7677s/`), `#include` the new chip headers (for example `ql_api_*.h`) and re-implement every function in the `hal/*.h` contract:
 
 ```c
-#include "ql_api_osi.h"   /* SDK Quectel */
+#include "ql_api_osi.h"   /* Quectel SDK */
 #include "ql_api_nw.h"
 #include "hal_log.h"
 #include "hal_os.h"
-/* ... include cac hal_*.h ... */
+/* ... include the hal_*.h headers ... */
 
 void HAL_LOG_Print(const char *fmt, ...) {
-    /* Implement qua va_list va QL_LOG */
+    /* Implement via va_list and QL_LOG */
 }
 
 int HAL_OS_TaskCreate(HalTaskRef_t *ref, void *stack, uint32_t stackSize,
                       int priority, const char *name,
                       void (*fn)(void *), void *arg) {
-    /* Implement qua ql_rtos_task_create */
+    /* Implement via ql_rtos_task_create */
 }
 ```
 
-### 📝 BƯỚC 3: Cập Nhật Build System
-Danh sách nguồn nằm trong `app/app_sources.cmake` (CMakeLists.txt gốc của SDK chỉ `INCLUDE` file này). Đổi thư mục port tại đó:
+### Step 3: Update the build system
+The source list lives in `app/app_sources.cmake` (the SDK root CMakeLists.txt only `INCLUDE`s this file). Change the port directory there:
 
 ```cmake
 # app/app_sources.cmake
@@ -106,11 +106,11 @@ SET(NASA_PORT_DIR ${NASA_ROOT_DIR}/port/quectel_ec600s)
 
 ---
 
-## 👥 Quy Trình Làm Việc Nhóm (Parallel Teamwork Workflow)
+## Parallel teamwork workflow
 
-- **Lập trình viên Ứng dụng (App Developer):**
-  - Chỉ quan tâm đến logic nghiệp vụ (`app_nasa.c`, `app_gps.c`...) và gọi hàm `HAL_*`.
-  - Có thể lập trình logic ngay cả khi chưa có bo mạch thật bằng cách stub/mock các hàm `HAL_*`.
-- **Lập trình viên Phần cứng (Driver / Hardware Developer):**
-  - Chỉ làm việc trong thư mục `port/<chip>/`.
-  - Cấu hình chân GPIO, tinh chỉnh SPI clock, tối ưu PDP/Socket theo khuyến cáo của hãng sản xuất chip mà không làm ảnh hưởng đến mã nguồn ứng dụng.
+- **Application developer:**
+  - Cares only about business logic (`app_nasa.c`, `app_gps.c`...) and calling `HAL_*` functions.
+  - Can write logic even before real hardware exists by stubbing/mocking the `HAL_*` functions.
+- **Hardware / driver developer:**
+  - Works only in `port/<chip>/`.
+  - Configures GPIO pins, tunes SPI clock, optimizes PDP/Socket according to the chip vendor recommendations without affecting application source.

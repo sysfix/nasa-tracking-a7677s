@@ -2,8 +2,8 @@
  * @file app_network.c
  * @brief TCP Network module -- NASA Tracking
  *
- * Luu y: File nay KHONG #include simcom_api.h / simcom_tcpip.h truc tiep.
- * Moi tuong tac mang di qua HAL_NET_*.
+ * Note: This file does NOT #include simcom_api.h / simcom_tcpip.h directly.
+ * All network interaction goes through HAL_NET_*.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -22,22 +22,22 @@
 char *strtok_r(char *str, const char *delim, char **saveptr);
 
 /*
- * Socket fd noi bo -- trang thai ket noi.
- * HAL_NET_* quan ly fd thuc, day chi track trang thai.
+ * Internal socket fd -- connection state.
+ * HAL_NET_* owns the real fd; this only tracks state.
  */
 static int s_isConnected = 0;
 
-/* Tick lần cuối nhận được byte từ Server (hoặc lúc vừa kết nối), để phát hiện
- * kết nối nửa mở: gửi vẫn "thành công" vào bộ đệm TCP nhưng không tới Server */
+/* Tick of the last byte received from the Server (or just after connect), to detect
+ * a half-open connection: send still "succeeds" into the TCP buffer but never reaches the Server */
 static uint32_t s_lastRxTick = 0;
 
-/* Buffer tích luỹ: TCP là stream, một dòng lệnh/ACK có thể bị chia nhiều segment */
+/* Accumulate buffer: TCP is a stream; one command/ACK line may be split across segments */
 static char s_rxAcc[NASA_SERVER_CMD_BUF_SIZE * 2];
 static int  s_rxAccLen = 0;
 
 static void DispatchRecvLines(char *recvbuf);
 
-/* Server doi khi gui na,/sa, khong kem \r\n -- flush buffer con treo khi idle */
+/* Server sometimes sends na,/sa, without \r\n -- flush a leftover buffer when idle */
 static void FlushAccAsCompleteLine(void)
 {
     static char lineBuf[sizeof(s_rxAcc)];
@@ -72,7 +72,7 @@ static void ServerCmdReply(const char *reply, void *ctx)
 
 static void EnsureNonBlocking(void)
 {
-    /* Non-blocking duoc thiet lap trong HAL_NET_Connect qua HAL_NET_SetNonBlocking */
+    /* Non-blocking is set in HAL_NET_Connect via HAL_NET_SetNonBlocking */
     HAL_NET_SetNonBlocking();
 }
 
@@ -91,7 +91,7 @@ int Network_Connect(const char *host, int port)
 {
     HAL_LOG("[Network] Connect %s:%d", host, port);
 
-    /* Dong ket noi cu neu con ton tai */
+    /* Close the old connection if it still exists */
     if (s_isConnected) {
         HAL_NET_Disconnect();
         s_isConnected = 0;
@@ -125,7 +125,7 @@ int Network_Send(const char *data, uint32_t len)
 
     if (!s_isConnected || !data || len == 0) return -1;
 
-    /* Socket non-blocking: HAL_NET_Send co the tra partial / WOULDBLOCK */
+    /* Non-blocking socket: HAL_NET_Send may return partial / WOULDBLOCK */
     while (sent < len) {
         int ret = HAL_NET_Send((const uint8_t *)(data + sent), len - sent);
         if (ret > 0) {
@@ -134,7 +134,7 @@ int Network_Send(const char *data, uint32_t len)
             continue;
         }
         if (++retry > 40) {
-            /* Partial send -- stream TCP hong khung, caller ngat ket noi */
+            /* Partial send -- TCP stream frame is broken; caller disconnects */
             HAL_LOG("[Network] Send fail after retry sent=%u/%u",
                     (unsigned)sent, (unsigned)len);
             return -1;
@@ -169,8 +169,8 @@ static void DispatchRecvLines(char *recvbuf)
 }
 
 /*
- * Đẩy dữ liệu mới vào buffer tích luỹ và chỉ dispatch phần đã trọn dòng
- * (kết thúc bằng \r hoặc \n). Phần dư giữ lại chờ segment TCP kế tiếp.
+ * Push new data into the accumulate buffer and dispatch only complete lines
+ * (ending with \r or \n). Leftover bytes are kept for the next TCP segment.
  */
 static void AccumulateAndDispatch(const char *data, int len)
 {
@@ -178,7 +178,7 @@ static void AccumulateAndDispatch(const char *data, int len)
     int lastTerm;
 
     if (len > (int)sizeof(s_rxAcc) - 1 - s_rxAccLen) {
-        /* Tran buffer -- du lieu bat thuong, xa het */
+        /* Buffer overflow -- abnormal data, flush everything */
         HAL_LOG("[Network] rx acc overflow (%d+%d), flush", s_rxAccLen, len);
         s_rxAccLen = 0;
         if (len > (int)sizeof(s_rxAcc) - 1) len = (int)sizeof(s_rxAcc) - 1;
@@ -187,7 +187,7 @@ static void AccumulateAndDispatch(const char *data, int len)
     s_rxAccLen += len;
     s_rxAcc[s_rxAccLen] = '\0';
 
-    /* Tìm vị trí kết thúc dòng cuối cùng */
+    /* Find the end of the last complete line */
     lastTerm = -1;
     for (i = s_rxAccLen - 1; i >= 0; i--) {
         if (s_rxAcc[i] == '\n' || s_rxAcc[i] == '\r') {
@@ -195,16 +195,16 @@ static void AccumulateAndDispatch(const char *data, int len)
             break;
         }
     }
-    if (lastTerm < 0) return; /* chưa có dòng trọn vẹn */
+    if (lastTerm < 0) return; /* no complete line yet */
 
     {
-        /* static: chỉ task NASA gọi vào đây; tránh chiếm 2KB stack */
+        /* static: only the NASA task calls here; avoid using 2KB of stack */
         static char lineBuf[sizeof(s_rxAcc)];
         int completeLen = lastTerm + 1;
         memcpy(lineBuf, s_rxAcc, (size_t)completeLen);
         lineBuf[completeLen] = '\0';
 
-        /* Giữ lại phần dư (dòng chưa trọn) */
+        /* Keep the leftover (incomplete line) */
         s_rxAccLen -= completeLen;
         if (s_rxAccLen > 0) {
             memmove(s_rxAcc, s_rxAcc + completeLen, (size_t)s_rxAccLen);
@@ -217,7 +217,7 @@ static void AccumulateAndDispatch(const char *data, int len)
 
 int Network_RecvPoll(void)
 {
-    /* static: tranh chiem 1KB stack khi RecvPoll -> CMD -> CFG_Save long nhau */
+    /* static: avoid using 1KB of stack when RecvPoll -> CMD -> CFG_Save nest */
     static char recvbuf[NASA_SERVER_CMD_BUF_SIZE];
     int recv_len;
 
@@ -225,7 +225,7 @@ int Network_RecvPoll(void)
 
     EnsureNonBlocking();
 
-    /* Kết quả FOTA của lệnh na,33 gửi từ Server (đồng bộ với báo kết quả qua SMS) */
+    /* FOTA result of na,33 sent from the Server (same as reporting the result over SMS) */
     {
         char fotaMsg[64];
         if (FOTA_TakeServerResult(fotaMsg, sizeof(fotaMsg))) {
@@ -234,9 +234,9 @@ int Network_RecvPoll(void)
     }
 
     /*
-     * Trong SIMCom OpenSDK API sAPI_TcpipRecv:
-     *   > 0 : So byte doc duoc
-     *     0 : Res OK, khong co du lieu moi
+     * In SIMCom OpenSDK API sAPI_TcpipRecv:
+     *   > 0 : Number of bytes read
+     *     0 : Res OK, no new data
      *   < 0 : Socket error / closed
      */
     recv_len = HAL_NET_Recv((uint8_t *)recvbuf, sizeof(recvbuf) - 1,
@@ -250,12 +250,12 @@ int Network_RecvPoll(void)
     }
 
     if (recv_len == 0) {
-        /* Binh thuong: Khong co byte mới, neu con dong lenh thieu \r\n thì flush */
+        /* Normal: no new bytes; if a command line is still missing \r\n then flush */
         if (s_rxAccLen > 0)
             FlushAccAsCompleteLine();
 #if SERVER_SILENT_RECONNECT_SEC > 0
-        /* Server chỉ trả ACK đăng nhập: im quá lâu thì coi kết nối đã chết
-         * (NAT nhà mạng cắt mà không báo), ngắt để kết nối và đăng nhập lại */
+        /* Server only returns a login ACK: silent too long means the connection is dead
+         * (carrier NAT dropped it without notice); disconnect to reconnect and log in again */
         if ((GetTickNow() - s_lastRxTick) >= (uint32_t)SERVER_SILENT_RECONNECT_SEC * HAL_TICKS_PER_SEC) {
             HAL_LOG("[Network] No data from Server for %ds -> reconnect", SERVER_SILENT_RECONNECT_SEC);
             HAL_NET_Disconnect();
@@ -267,7 +267,7 @@ int Network_RecvPoll(void)
         return 0;
     }
 
-    /* recv_len < 0: Socket loi hoac ngat ket noi */
+    /* recv_len < 0: Socket error or disconnected */
     HAL_LOG("[Network] Socket error/closed (%d)", recv_len);
     s_isConnected = 0;
     return 1;

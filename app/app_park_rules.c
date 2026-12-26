@@ -1,6 +1,6 @@
 /**
  * @file app_park_rules.c
- * @brief Logic quy tắc đỗ xe (Bản tin !NASA,6) -- Pure C Implementation
+ * @brief Parking-rule logic (message !NASA,6) -- Pure C Implementation
  */
 #include "app_park_rules.h"
 #include "app_utils.h"
@@ -30,7 +30,7 @@ static void AppendChecksumAndEndLocal(char *out, size_t size, const char *payloa
     uint32_t checksum = Buffer_GetChecksum((const uint8_t *)payload, (uint32_t)strlen(payload));
     (void)snprintf(out, size, "%s*%lu\r", payload, (unsigned long)checksum);
 }
-// Xử lý tạo chuỗi dữ liệu đỗ xe
+// Build parking data string
 void BuildParkingFramePayload(char *out, size_t size, const char *msgId,
                                const char *dateTime, int msgType,
                                const char *endDateTime, const char *driverName,
@@ -51,7 +51,7 @@ void BuildParkingFramePayload(char *out, size_t size, const char *msgId,
     AppendChecksumAndEndLocal(out, size, payload);
 }
 
-// Xử lý logic đỗ xe
+// Parking logic
 int ParkRules_Process(ParkState_t *state, const GpsSnapshot_t *gps,
                       int isParked, int isMoving,
                       uint32_t nowTick, uint32_t ticksPerSec,
@@ -66,7 +66,7 @@ int ParkRules_Process(ParkState_t *state, const GpsSnapshot_t *gps,
     if (ticksPerSec == 0) ticksPerSec = 1;
     parkPeriodSec = (parkConfirmSec <= 0) ? PARK_REPORT_PERIOD_SEC_DEFAULT : parkConfirmSec;
 
-    /* 1. Xả bản tin 6-3 hoãn (pending 5s guard) nếu đã đủ thời gian guard */
+    /* 1. Flush delayed 6-3 (pending 5s guard) if the guard time has elapsed */
     if (state->pendingSend63 && (nowTick - state->park61Tick) >= (uint32_t)(PARK_FRAME_GUARD_SEC * ticksPerSec)) {
         state->pendingSend63 = 0;
         outEvent->type = PARK_EVENT_SEND_TYPE3;
@@ -82,7 +82,7 @@ int ParkRules_Process(ParkState_t *state, const GpsSnapshot_t *gps,
 
     if (!state->isParkStopped) {
         if (isParked) {
-            /* Nếu có 6-3 cũ đang chờ -> Xả 6-3 cũ trước */
+            /* If an old 6-3 is still pending -> flush the old 6-3 first */
             if (state->pendingSend63) {
                 state->pendingSend63 = 0;
                 outEvent->type = PARK_EVENT_SEND_TYPE3;
@@ -130,12 +130,12 @@ int ParkRules_Process(ParkState_t *state, const GpsSnapshot_t *gps,
 
             state->parkStartTick = 0;
 
-            /* Guard 5s giữa 6-1 và 6-3 */
+            /* 5s guard between 6-1 and 6-3 */
             if ((nowTick - state->park61Tick) >= (uint32_t)(PARK_FRAME_GUARD_SEC * ticksPerSec)) {
                 state->pendingSend63 = 0;
             } else {
-                state->pendingSend63 = 1; /* Hoãn gửi 6-3 cho tới khi đủ 5s */
-                outEvent->type = PARK_EVENT_NONE; /* Chưa gửi ngay */
+                state->pendingSend63 = 1; /* Delay sending 6-3 until 5s have elapsed */
+                outEvent->type = PARK_EVENT_NONE; /* Do not send immediately */
                 return 0;
             }
             return 1;

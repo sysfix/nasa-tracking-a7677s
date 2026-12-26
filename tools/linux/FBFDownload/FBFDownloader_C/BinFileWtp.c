@@ -41,7 +41,7 @@ UINT32 BinFileWtp_ReadBinFile(struct CBinFileWtp *me, void *buffer, size_t size,
 		ret = fread(buffer, size, count, me->m_fBinFile);
 		kh_value(me->m_mapFile2PointPos, kfp) += size * count;
 	}
-	else //分段读取情况
+	else // Segmented-read case
 	{
 		fseek(me->m_fBinFile, uRPos, SEEK_SET);
 		if (uRPos >= kh_value(me->m_mapFile2Struct, kfs).Head1 && uRPos < kh_value(me->m_mapFile2Struct, kfs).Head2)
@@ -190,13 +190,13 @@ void BinFileWtp_InitParameter(struct CBinFileWtp *me)
 	UINT32 uValue;
 	BinFileWtp_OpenBinFile(me, _T("rb"));
 	fseek(me->m_fBinFile, -1L * sizeof(UINT32), SEEK_END);
-	//读FBF文件最后的偏移，之后的为map信息
+	// Read the last offset of the FBF file; the map information follows
 	fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 	printf("Read from File Value is %x\n", uValue);
 	uValue = le32toh(uValue);
 	printf("After Convert Value is %x\n", uValue);
 	fseek(me->m_fBinFile, uValue, SEEK_SET);
-	//读map size
+	// Read map size
 	fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 	uValue = le32toh(uValue);
 	unsigned int i = uValue;
@@ -204,35 +204,35 @@ void BinFileWtp_InitParameter(struct CBinFileWtp *me)
 	{
 		i--;
 		memset(buffer, 0, sizeof(buffer));
-		//读路径文件长度
+		// Read path/file length
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
-		//读路径文件
+		// Read path/file
 		uValue = le32toh(uValue);
 		fread(buffer, 1, uValue, me->m_fBinFile);
 		kfs = kh_put(str2fs, me->m_mapFile2Struct, buffer, &ret);
 		kfp = kh_put(str2n, me->m_mapFile2PointPos, buffer, &ret);
-		//读Head1
+		// Read Head1
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Head1 = uValue;
 		kh_value(me->m_mapFile2PointPos, kfp) = uValue;
-		//读Head2
+		// Read Head2
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Head2 = uValue;
-		//读Mid1
+		// Read Mid1
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Mid1 = uValue;
-		//读Mid2
+		// Read Mid2
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Mid2 = uValue;
-		//读Tail1
+		// Read Tail1
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Tail1 = uValue;
-		//读Tail2
+		// Read Tail2
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Tail2 = uValue;
@@ -262,14 +262,14 @@ BOOL BinFileWtp_InitParameter2(struct CBinFileWtp *me, const TCHAR *pBinFilePath
 		return FALSE;
 	}
 	fseek(me->m_fBinFile, -1L * sizeof(UINT32), SEEK_END);
-	//读FBF文件最后的偏移，之后的为map信息
+	// Read the last offset of the FBF file; the map information follows
 	fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 	printf("Read from File Value is %x\n", uValue);
 	uValue = le32toh(uValue);
 	printf("Convert Value is %x\n", uValue);
 	fseek(me->m_fBinFile, uValue, SEEK_SET);
 	printf("Offset of Map is %u\n", uValue);
-	//读map size
+	// Read map size
 	fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 	uValue = le32toh(uValue);
 	printf("Size of Map is %u\n", uValue);
@@ -279,10 +279,10 @@ BOOL BinFileWtp_InitParameter2(struct CBinFileWtp *me, const TCHAR *pBinFilePath
 	{
 		i--;
 		memset(buffer, 0, sizeof(buffer));
-		//读路径文件长度
+		// Read path/file length
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
-		//读路径文件
+		// Read path/file
 		fread(buffer, 1, uValue, me->m_fBinFile);
 #ifndef UNICODE
 		nPosBuf = 0;
@@ -301,29 +301,29 @@ BOOL BinFileWtp_InitParameter2(struct CBinFileWtp *me, const TCHAR *pBinFilePath
 		kfp = kh_put(str2n, me->m_mapFile2PointPos, buf2, &ret);
 		kfs = kh_put(str2fs, me->m_mapFile2Struct, buf2, &ret);
 
-		//读Head1
+		// Read Head1
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Head1 = uValue;
 		kh_value(me->m_mapFile2PointPos, kfp) = uValue;
 
-		//读Head2
+		// Read Head2
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Head2 = uValue;
-		//读Mid1
+		// Read Mid1
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Mid1 = uValue;
-		//读Mid2
+		// Read Mid2
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Mid2 = uValue;
-		//读Tail1
+		// Read Tail1
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Tail1 = uValue;
-		//读Tail2
+		// Read Tail2
 		fread(&uValue, sizeof(UINT32), 1, me->m_fBinFile);
 		uValue = le32toh(uValue);
 		kh_value(me->m_mapFile2Struct, kfs).Tail2 = uValue;

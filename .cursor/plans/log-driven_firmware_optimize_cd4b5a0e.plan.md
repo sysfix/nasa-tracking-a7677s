@@ -1,68 +1,68 @@
 ---
 name: Log-driven firmware optimize
-overview: "Tối ưu logic chạy/dừng/tin 5–6 dựa trên code + log 11:18:04 (260724b): na,25/5-1/5-3 OK, thiếu 5-2 khi đỗ, GPS URC spam ~63%; thống nhất GPS_IsMoving và gửi 5-2 khi phiên active."
+overview: "Optimize moving/stopped/message 5–6 logic from code + log 11:18:04 (260724b): na,25/5-1/5-3 OK, missing 5-2 while parked, GPS URC spam ~63%; unify GPS_IsMoving and send 5-2 while the session is active."
 todos:
   - id: opt-moving
-    content: Thống nhất FilterMovingStatus(CFG thresh) + GPS_IsMoving; Park/Work/IsAccOn dùng chung
+    content: Unify FilterMovingStatus(CFG thresh) + GPS_IsMoving; Park/Work/IsAccOn share it
     status: completed
   - id: opt-type56
-    content: Tin 5-2 mỗi 60s khi s_workActive (kể cả đỗ); tin 6 confirm/chu kỳ tách rõ
+    content: Message 5-2 every 60s while s_workActive (including parked); message 6 confirm/period split clearly
     status: completed
   - id: opt-stack
-    content: Static Work/Park frames + Reply mutex (260724b đã hết reset CMD — củng cố thêm)
+    content: Static Work/Park frames + Reply mutex (260724b already stopped CMD resets — reinforce further)
     status: completed
   - id: opt-cfg-flash
-    content: EN25_IsReady; ST_FLASH_OK đúng; defer CFG_Save driverLoggedIn
+    content: EN25_IsReady; ST_FLASH_OK correct; defer CFG_Save driverLoggedIn
     status: completed
   - id: opt-log
-    content: Rate-limit GPS URC (log 11:18 ~63% là GPS URC)
+    content: Rate-limit GPS URC (log 11:18 ~63% is GPS URC)
     status: completed
   - id: opt-build
-    content: Bump FW 260724c; verify 5-2 khi login+đỗ, không reset CMD
+    content: Bump FW 260724c; verify 5-2 when login+parked, no CMD reset
     status: completed
 isProject: false
 ---
 
-# Tối ưu logic chương trình (theo phân tích code + log)
+# Optimize program logic (from code + log analysis)
 
-## Bằng chứng log `Log 24-Thg7-26 11;18;04.txt` (FW `v1.0.260724b`)
+## Log evidence `Log 24-Thg7-26 11;18;04.txt` (FW `v1.0.260724b`)
 
-~4687 dòng, xe **đứng yên toàn phiên**:
+~4687 lines, vehicle **stationary for the whole session**:
 
-| Quan sát | Chi tiết |
+| Observation | Detail |
 |----------|----------|
-| Stack CMD | `na,25` → Flush → `SET code=25` → **5-1** → Reply 13 — **không reset** (khác log 09:02) |
-| Tin 6 | 6-1 lúc ~10:30; 6-2 mỗi 60s; tên lái xe đổi sau `na,25` |
-| Tin 5-1 | `10:42:59` sau `na,25` — OK; status tin 2 `263→295` (+`ST_DRIVER`) |
-| Tin 5-2 | **Không có** suốt ~15 phút phiên (xe đỗ, `moving=0`) |
-| Tin 5-3 | `10:58:00` (~15 phút sau login) — LXLT=15, LXTN=15 — OK |
-| GPS URC | **~2968 dòng (~63%)** — cần giảm |
-| EN25 | Vẫn fail; CFG vẫn log “SPI Flash & EFS OK” |
+| CMD stack | `na,25` → Flush → `SET code=25` → **5-1** → Reply 13 — **no reset** (unlike the 09:02 log) |
+| Message 6 | 6-1 at ~10:30; 6-2 every 60s; driver name changed after `na,25` |
+| Message 5-1 | `10:42:59` after `na,25` — OK; message-2 status `263→295` (+`ST_DRIVER`) |
+| Message 5-2 | **Missing** for the whole ~15 minute session (vehicle parked, `moving=0`) |
+| Message 5-3 | `10:58:00` (~15 minutes after login) — LXLT=15, LXTN=15 — OK |
+| GPS URC | **~2968 lines (~63%)** — needs reducing |
+| EN25 | Still failing; CFG still logs “SPI Flash & EFS OK” |
 
 ```mermaid
 sequenceDiagram
   participant S as Server
   participant D as Device
-  Note over D: Do toan thoi gian speed=0
-  D->>S: 6-1 roi 6-2 moi 60s
+  Note over D: Stationary the whole time speed=0
+  D->>S: 6-1 then 6-2 every 60s
   S->>D: na,25 name,GPLX
   D->>S: 5-1 login
-  Note over D: Khong gui 5-2 vi chi khi moving
-  D->>S: 5-3 sau 15 phut dung
+  Note over D: Does not send 5-2 because only when moving
+  D->>S: 5-3 after 15 minutes stopped
 ```
 
-**Kết luận từ log:** ưu tiên sửa **5-2 khi phiên còn mở**; stack CMD coi như đã ổn ở 260724b (vẫn củng cố static frame); giảm URC spam; flash/status trung thực.
+**Conclusion from the log:** priority is fixing **5-2 while the session is still open**; CMD stack looks stable in 260724b (still reinforce static frames); reduce URC spam; flash/status should be honest.
 
-## Vấn đề logic hiện tại
+## Current logic problems
 
 ```mermaid
 flowchart TD
   Raw[GNSS_raw_speed]
-  Filter["FilterMovingStatus hardcode 3kmh + 3s/10s + 50m"]
-  Snap[speedKph_0_khi_dung]
+  Filter["FilterMovingStatus hardcoded 3kmh + 3s/10s + 50m"]
+  Snap[speedKph_0_when_stopped]
   Park["Park: speed vs CFG_thresh + parkConfirmSec"]
-  Work["Work: speed vs CFG_thresh; 5-2 chi khi moving"]
-  Acc["IsAccOn: ACC / speed da loc"]
+  Work["Work: speed vs CFG_thresh; 5-2 only when moving"]
+  Acc["IsAccOn: ACC / filtered speed"]
 
   Raw --> Filter --> Snap
   Snap --> Park
@@ -70,59 +70,59 @@ flowchart TD
   Snap --> Acc
 ```
 
-| Lớp | Logic | Hệ quả (khớp log) |
+| Layer | Logic | Consequence (matches the log) |
 |-----|-------|-------------------|
-| GPS filter | `speed > 3.0` cố định | Đỗ → `speedKph=0` |
-| Tin 6 | So lại thresh + confirm 60s | 6-1/6-2 chạy đúng khi đỗ |
-| Tin 5 | 5-2 chỉ khi `moving` | Login bằng CMD rồi đứng → **không 5-2** |
-| Tin 5 logout | Dừng ≥ 900s | 5-3 đúng sau 15 phút |
+| GPS filter | `speed > 3.0` fixed | Parked → `speedKph=0` |
+| Message 6 | Re-check thresh + 60s confirm | 6-1/6-2 run correctly while parked |
+| Message 5 | 5-2 only when `moving` | Login by CMD then stay stopped → **no 5-2** |
+| Message 5 logout | Stopped ≥ 900s | 5-3 correct after 15 minutes |
 
-## Hướng tối ưu (ưu tiên theo log)
+## Optimization direction (priority from the log)
 
-### 1. Tin 5 — sửa ngay theo log 11:18
+### 1. Message 5 — fix immediately from the 11:18 log
 
-Trong [`app_nasa.c`](app_nasa.c) `NASA_WorkUpdate`:
+In [`app_nasa.c`](app_nasa.c) `NASA_WorkUpdate`:
 
-- **5-2:** mỗi `WORK_PERIODIC_SEC` khi `s_workActive` (kể cả `!moving` / stop pending), không chỉ khi đang chạy.
-- **5-3:** giữ sau 15 phút `!moving` liên tục (đã verify).
-- **5-1 auto:** cạnh `!moving→moving` qua `GPS_IsMoving()`; CMD `na,14`/`na,25` giữ như hiện tại.
+- **5-2:** every `WORK_PERIODIC_SEC` while `s_workActive` (including `!moving` / stop pending), not only while moving.
+- **5-3:** keep after 15 minutes of continuous `!moving` (already verified).
+- **5-1 auto:** `!moving→moving` edge via `GPS_IsMoving()`; CMD `na,14`/`na,25` stay as they are.
 
-### 2. Một nguồn chạy/dừng: `GPS_IsMoving()`
+### 2. One moving/stopped source: `GPS_IsMoving()`
 
 [`app_gps.c`](app_gps.c): thresh = `CFG_GetSpeedThresh()`; export `GPS_IsMoving()`.
 
-[`app_nasa.c`](app_nasa.c): Park/Work/`IsAccOn` mode 0/2 dùng cờ này.
+[`app_nasa.c`](app_nasa.c): Park/Work/`IsAccOn` mode 0/2 use this flag.
 
-### 3. Tin 6 — tách confirm / chu kỳ
+### 3. Message 6 — split confirm / period
 
-- Confirm vào đỗ: `STOPPED_CONFIRM_SEC` (khớp GPS).
-- Chu kỳ 6-2: `CFG_GetParkConfirmSec()` (cmd 26, default 60) — bỏ hardcode.
+- Confirm entering park: `STOPPED_CONFIRM_SEC` (matches GPS).
+- 6-2 period: `CFG_GetParkConfirmSec()` (cmd 26, default 60) — remove the hardcoded value.
 
-### 4. Ổn định / flash / log
+### 4. Stability / flash / log
 
-- Static frame Park/Work; Reply mutex (phòng stack khi CMD nặng).
-- `EN25_IsReady`; `ST_FLASH_OK` đúng; dirty-save `driverLoggedIn`.
-- Rate-limit/tắt raw `GPS URC` (giảm ~60% dung lượng log).
+- Static Park/Work frames; Reply mutex (protect stack when CMD is heavy).
+- `EN25_IsReady`; `ST_FLASH_OK` correct; dirty-save `driverLoggedIn`.
+- Rate-limit/disable raw `GPS URC` (cut ~60% of log volume).
 
 ### 5. Verify (`v1.0.260724c`)
 
-Kịch bản giống log 11:18 (đỗ + `na,25`):
+Scenario like the 11:18 log (parked + `na,25`):
 
-- [ ] 5-1 + Reply 13, không reset
-- [ ] **5-2 mỗi ~60s** trong lúc vẫn đỗ / phiên mở
-- [ ] 5-3 sau ~15 phút đứng
-- [ ] 6-2 tiếp tục; status có `ST_DRIVER` khi login
-- [ ] Log URC giảm rõ
+- [ ] 5-1 + Reply 13, no reset
+- [ ] **5-2 every ~60s** while still parked / session open
+- [ ] 5-3 after ~15 minutes stopped
+- [ ] 6-2 continues; status has `ST_DRIVER` when logged in
+- [ ] URC log clearly reduced
 
-## File chính
+## Main files
 
 - [`app_nasa.c`](app_nasa.c) — 5-2 / Park / Work
 - [`app_gps.c`](app_gps.c) / [`app_gps.h`](app_gps.h)
 - [`app_cmd.c`](app_cmd.c) / [`app_cfg.c`](app_cfg.c) / [`drv_en25qh64a.c`](drv_en25qh64a.c)
 - [`sc_application.c`](sc_application.c) / [`app_config.h`](app_config.h)
 
-## Ngoài phạm vi
+## Out of scope
 
-- Backup tin 9
-- Sửa hardware EN25
-- Đổi protocol field tin 5/6
+- Backup of message 9
+- EN25 hardware fix
+- Changing protocol fields of messages 5/6

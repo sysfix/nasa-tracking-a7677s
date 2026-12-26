@@ -1,8 +1,8 @@
 /**
  * @file    port_os.c
- * @brief   HAL_OS: task, mutex, hang doi, tick, bo nho, nguon / ngu, watchdog -- SIMCom A7677S OpenSDK
+ * @brief   HAL_OS: task, mutex, queue, tick, memory, power / sleep, watchdog -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"
@@ -31,8 +31,8 @@ void HAL_OS_SysReset(void)
 
 int HAL_OS_HwWatchdogStart(uint8_t periodReg)
 {
-    /* Trinh tu theo sc_demo/src/demo_wtd.c: dat chu ky, bat fault wake, bat
-     * watchdog, roi cho an 1 lan de chu ky moi co hieu luc */
+    /* Sequence per sc_demo/src/demo_wtd.c: set period, enable fault wake, enable
+     * watchdog, then feed once so the new period takes effect */
     int ret = sAPI_SetWtdTimeOutPeriod(periodReg);
     ret |= sAPI_FalutWakeEnable(1);
     ret |= sAPI_SoftWtdEnable(1);

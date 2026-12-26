@@ -1,16 +1,16 @@
 /**
  * @file app_sim.c
- * @brief Theo dõi rút / cắm SIM không cần URC (SIM hot swap fallback) -- NASA Tracking
+ * @brief Monitor SIM insert / remove without URC (SIM hot swap fallback) -- NASA Tracking
  *
- * Luồng xử lý (gọi SIM_Poll từ SmsReceiverTask):
- * 1. Mỗi SIM_POLL_SEC giây hỏi trạng thái SIM (+CPIN).
- * 2. SIM_ABSENT_CONFIRM lần liên tiếp không sẵn sàng -> coi là rút SIM.
- * 3. Rút SIM quá SIM_REDETECT_AFTER_SEC: mỗi SIM_REDETECT_INTERVAL_SEC giây
- *    tắt / bật sóng (CFUN 0 -> 1) để module đọc lại khe SIM.
- * 4. SIM sẵn sàng trở lại, hoặc ICCID đổi trong lúc vẫn sẵn sàng (đổi SIM giữa
- *    2 lần hỏi) -> cấu hình lại SMS, báo NASA đăng nhập lại với ICCID mới.
+ * Processing flow (SIM_Poll called from SmsReceiverTask):
+ * 1. Every SIM_POLL_SEC seconds query SIM status (+CPIN).
+ * 2. SIM_ABSENT_CONFIRM consecutive not-ready results -> treat as SIM removed.
+ * 3. SIM removed longer than SIM_REDETECT_AFTER_SEC: every SIM_REDETECT_INTERVAL_SEC seconds
+ *    radio off / on (CFUN 0 -> 1) so the module re-reads the SIM slot.
+ * 4. SIM ready again, or ICCID changed while still ready (SIM swapped between
+ *    two polls) -> reconfigure SMS, tell NASA to log in again with the new ICCID.
  *
- * Lưu ý: File này KHÔNG #include simcom_api.h trực tiếp.
+ * Note: This file does NOT #include simcom_api.h directly.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -26,10 +26,10 @@ static uint32_t s_lastPollTick = 0;
 static uint32_t s_lastIccidTick = 0;
 static uint32_t s_absentSinceTick = 0;
 static uint32_t s_lastRedetectTick = 0;
-static int      s_ready = -1;      /* -1 = chưa biết (vừa khởi động) */
+static int      s_ready = -1;      /* -1 = unknown (just booted) */
 static int      s_notReadyCount = 0;
 static int      s_lockedLogged = 0;
-static int      s_radioOnPending = 0; /* CFUN=1 sau CFUN=0 bị lỗi: sóng + VSIM đang tắt */
+static int      s_radioOnPending = 0; /* CFUN=1 after CFUN=0 failed: radio + VSIM still off */
 static char     s_iccid[32] = {0};
 
 int SIM_IsReady(void)
@@ -42,13 +42,13 @@ static uint32_t ElapsedSec(uint32_t sinceTick, uint32_t nowTick)
     return (nowTick - sinceTick) / HAL_TICKS_PER_SEC;
 }
 
-/** SIM vừa sẵn sàng (lần đầu / cắm lại) hoặc vừa đổi: cập nhật ICCID, SMS, NASA */
+/** SIM just became ready (first time / reinserted) or just swapped: update ICCID, SMS, NASA */
 static void OnSimReady(const char *reason)
 {
     char iccid[32] = {0};
 
     if (HAL_NET_GetIccid(iccid, sizeof(iccid)) != 0) {
-        /* ICCID chưa đọc được ngay sau khi SIM sẵn sàng: thử lại ở lần hỏi sau */
+        /* ICCID not readable yet right after SIM ready: retry on the next poll */
         HAL_LOG("[SIM] %s: ready but ICCID not readable yet", reason);
         return;
     }
@@ -65,17 +65,17 @@ static void OnSimReady(const char *reason)
         NASA_OnSimChanged(s_iccid);
     }
 
-    /* SIM mới / vừa cắm lại: CNMI phải cấu hình lại mới nhận được SMS */
+    /* New / reinserted SIM: CNMI must be reconfigured before SMS can be received */
     if (SMS_EnsureReady() != 0) {
         HAL_LOG("[SIM] SMS re-config fail (will work once modem ready)");
     }
 }
 
 /**
- * Bật lại sóng (CFUN=1), thử tối đa SIM_RADIO_ON_RETRY lần cách nhau 1 s.
- * CFUN=0 cũng tắt nguồn VSIM: nếu CFUN=1 lỗi mà không thử lại thì module nằm
- * ở CFUN=0 (VSIM = 0 V, không sóng) suốt SIM_REDETECT_INTERVAL_SEC.
- * @return 0 nếu bật được
+ * Turn radio back on (CFUN=1), retry up to SIM_RADIO_ON_RETRY times 1 s apart.
+ * CFUN=0 also powers off VSIM: if CFUN=1 fails and is not retried, the module stays
+ * at CFUN=0 (VSIM = 0 V, no radio) for the whole SIM_REDETECT_INTERVAL_SEC.
+ * @return 0 if radio was turned on
  */
 static int RadioOnRetry(void)
 {
@@ -113,10 +113,10 @@ void SIM_Poll(void)
     if (s_lastPollTick != 0 && ElapsedSec(s_lastPollTick, now) < SIM_POLL_SEC) return;
     s_lastPollTick = (now != 0) ? now : 1;
 
-    /* Lần bật sóng trước lỗi: ưu tiên bật lại (VSIM đang tắt, hỏi SIM vô ích) */
+    /* Previous radio-on failed: prioritize turning it back on (VSIM is off, SIM query is useless) */
     if (s_radioOnPending) {
         if (RadioOnRetry() == 0) {
-            s_lastRedetectTick = GetTickNow(); /* SIM vừa được cấp nguồn lại: chờ đủ chu kỳ */
+            s_lastRedetectTick = GetTickNow(); /* SIM just powered again: wait a full period */
             s_lastPollTick = s_lastRedetectTick;
         }
         return;
@@ -129,7 +129,7 @@ void SIM_Poll(void)
             OnSimReady((s_ready == -1) ? "boot" : "inserted");
             s_lastIccidTick = now;
         } else if (ElapsedSec(s_lastIccidTick, now) >= SIM_ICCID_CHECK_SEC) {
-            /* Đổi SIM nhanh giữa 2 lần hỏi: trạng thái vẫn READY nhưng ICCID khác */
+            /* Fast SIM swap between two polls: state still READY but ICCID differs */
             char iccid[32] = {0};
             s_lastIccidTick = now;
             if (HAL_NET_GetIccid(iccid, sizeof(iccid)) == 0 && strcmp(iccid, s_iccid) != 0) {
@@ -140,7 +140,7 @@ void SIM_Poll(void)
     }
 
     if (st == HAL_SIM_LOCKED) {
-        /* Cần PIN / PUK: tắt bật sóng không giúp được */
+        /* PIN / PUK required: radio off/on will not help */
         if (!s_lockedLogged) {
             HAL_LOG("[SIM] SIM locked (PIN/PUK required)");
             s_lockedLogged = 1;
@@ -149,7 +149,7 @@ void SIM_Poll(void)
         return;
     }
 
-    /* Không có SIM / lỗi SIM / chưa trả lời */
+    /* No SIM / SIM error / no reply yet */
     if (s_notReadyCount < SIM_ABSENT_CONFIRM) s_notReadyCount++;
     if (s_notReadyCount < SIM_ABSENT_CONFIRM) return;
 
@@ -166,7 +166,7 @@ void SIM_Poll(void)
          ElapsedSec(s_lastRedetectTick, now) >= SIM_REDETECT_INTERVAL_SEC)) {
         RedetectSim();
         s_lastRedetectTick = GetTickNow();
-        /* Cho module thời gian khởi động lại SIM trước lần hỏi kế tiếp */
+        /* Give the module time to restart the SIM before the next poll */
         s_lastPollTick = s_lastRedetectTick;
     }
 }

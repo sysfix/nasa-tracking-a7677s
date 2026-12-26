@@ -6,61 +6,61 @@ void NASA_RunStep(void);
 void NASA_SetAcc(int accVal);
 int  NASA_IsSessionActive(void);
 float NASA_GetVoltage(void);
-/** Ghi lý do (RST_CAUSE_*) rồi reset phần mềm; lần khởi động sau báo R-x.<lý do> */
+/** Record the cause (RST_CAUSE_*) then software-reset; the next boot reports R-x.<cause> */
 void NASA_SysReset(int cause);
-/** Chỉ ghi lý do (khi reset đến từ watchdog phần cứng, không gọi SysReset) */
+/** Record the cause only (when reset comes from the hardware watchdog; does not call SysReset) */
 void NASA_SaveResetCause(int cause);
-/** 1 = lần đo cuối chạm trần ADC: điện áp thật >= giá trị báo */
+/** 1 = last measurement hit the ADC ceiling: actual voltage >= reported value */
 int NASA_IsVoltageSaturated(void);
-/** Điện áp dạng chữ cho tin nhắn ("27.6V" / ">=27.6V" / "?V") */
+/** Voltage as text for messages ("27.6V" / ">=27.6V" / "?V") */
 void NASA_FormatVoltage(char *buf, int len);
 
 /** cmd 39: 2=location (frame2), 7=sensor/backup */
 void NASA_RequestImmediate(int msgType);
-/** cmd 12: phát lại backup (hiện gửi toàn bộ queue) */
+/** cmd 12: replay backup (currently sends the entire queue) */
 void NASA_RequestReplay(const char *fromDt, const char *toDt);
 void NASA_ClearBackup(void);
 void NASA_ClearAllData(void);
 
-/** Server gửi dòng bắt đầu bằng !NASA — xử lý ACK login */
+/** Server sent a line starting with !NASA — handle login ACK */
 void NASA_OnServerProtocolLine(const char *line);
 
-/** Bản tin 5: đăng nhập / đăng xuất lái xe (cmd 14, 25) */
+/** Frame 5: driver login / logout (cmd 14, 25) */
 void NASA_DriverLogin(void);
 void NASA_DriverLogout(void);
 
 /**
- * SIM vừa cắm lại / đổi SIM (gọi từ task khác). Task NASA cập nhật ICCID và
- * đăng nhập lại để Server nhận ICCID mới.
+ * SIM just reinserted / SIM changed (called from another task). NASA task updates ICCID and
+ * logs in again so the Server receives the new ICCID.
  */
 void NASA_OnSimChanged(const char *iccid);
 
 uint32_t NASA_GetNextMessageId(void);
 void NASA_FeedWatchdog(void);
 int  NASA_IsWatchdogTimeout(void);
-/** 1 = NASA_Init đã xong (đã quét flash backup), task chính đang chạy vòng lặp */
+/** 1 = NASA_Init finished (backup flash scanned), main task is running its loop */
 int  NASA_IsStarted(void);
 
-/** 1 = đang ngủ tiết kiệm ắc quy (GNSS tắt, LED tắt, các task lặp thưa) */
+/** 1 = sleeping to save vehicle battery (GNSS off, LEDs off, tasks loop infrequently) */
 int  NASA_IsSleeping(void);
-/** 1 = xe đang bị dời khi dây ACC tắt (đẩy / kéo / chở): báo dày, không ngủ */
+/** 1 = vehicle is being moved with ACC wire off (pushed / towed / carried): report densely, do not sleep */
 int  NASA_IsMovingNoAcc(void);
-/** 1 = đang thức định kỳ lúc ngủ (gửi 1 bản tin rồi ngủ lại) */
+/** 1 = periodic wake while sleeping (send 1 frame then sleep again) */
 int  NASA_IsPeriodicWake(void);
 /**
- * Yêu cầu thức khỏi chế độ ngủ (SMS / lệnh / ngắt ACC). Gọi được từ task khác
- * và từ ngắt GPIO; reason phải là chuỗi hằng. Đang thức thì hoãn ngủ thêm
+ * Request wake from sleep (SMS / command / ACC interrupt). Callable from another task
+ * and from a GPIO ISR; reason must be a constant string. If already awake, postpone sleep by
  * SLEEP_EVENT_HOLD_SEC.
  */
 void NASA_WakeRequest(const char *reason);
 void NASA_AccIrq(void);
-/** @return 1 nếu có LIS3DSH + INT1; thrMg = ngưỡng lần nạp gần nhất (mg) */
+/** @return 1 if LIS3DSH + INT1 present; thrMg = threshold from the last arm (mg) */
 int  NASA_MotionInfo(int *thrMg);
-/** Lệnh na,43,off|on: áp dụng CFG_GetAccelEnabled() (tắt / bật LIS3DSH) ở vòng nasa_reporter kế tiếp */
+/** Command na,43,off|on: apply CFG_GetAccelEnabled() (disable / enable LIS3DSH) on the next nasa_reporter loop */
 void NASA_AccelPowerRequest(void);
-/** Tên tình trạng LIS3DSH: "TAT", "OK", "khong co cam bien", "loi I2C"... */
+/** LIS3DSH status name: "TAT", "OK", "khong co cam bien", "loi I2C"... */
 const char *NASA_AccelStateName(void);
-/** Ghi tình trạng LIS3DSH chi tiết (kiểm tra định kỳ + self-test gần nhất) vào buf; @return độ dài */
+/** Write detailed LIS3DSH status (periodic check + last self-test) into buf; @return length */
 int  NASA_AccelStatus(char *buf, int len);
 
 #endif /* APP_NASA_H */

@@ -12,7 +12,7 @@ SET(CMAKE_CXX_LINK_EXECUTABLE "<CMAKE_LINKER> <CMAKE_CXX_LINK_FLAGS> <LINK_FLAGS
 SET(OBJCPY "arm-none-eabi-objcopy")
 SET(CRC_SET "crc_set")
 
-#设置私有编译参数
+# Set private compile flags
 SET(FNO_BUILTIN_FLAGS "-fno-builtin-printf -fno-builtin-malloc -fno-builtin-free -fno-builtin-time -fno-builtin-gmtime -fno-builtin-gettimeofday -fno-builtin-mktime -fno-builtin-puts -fno-builtin-signal")
 SET(CMAKE_ASM_FLAGS "-c -mlong-calls -march=armv7-r -mcpu=cortex-r4 -mlittle-endian -mthumb -mthumb-interwork -mfloat-abi=soft -Wstrict-prototypes -Os -fdiagnostics-color=always")
 SET(CMAKE_C_FLAGS "-c -MMD -mlong-calls -mcpu=cortex-r4 -mlittle-endian -mthumb -mfloat-abi=soft -Wall -ffunction-sections -fdata-sections -fgnu89-inline ${FNO_BUILTIN_FLAGS} -D__OCPU_COMPILER_GCC__ -D_WANT_USE_LONG_TIME_T -std=c99 -Os -fdiagnostics-color=always")

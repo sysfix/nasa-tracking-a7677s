@@ -393,7 +393,7 @@ BOOL InitInstanceParams(PInstanceParams lpInstanceParam, struct StringList* pFbf
 		kstrcpy(ps, src);
 
 		
-		//提取Dkb和DKBTimeheader
+		// Extract Dkb and DKBTimeheader
 		for (int i = 0; i < pFbfList->nSize; i++)
 		{
 			const char * strFile = pFbfList->strL[i];

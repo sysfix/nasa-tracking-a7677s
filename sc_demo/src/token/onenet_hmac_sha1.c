@@ -2,7 +2,7 @@
 #include "onenet_hmac_sha1.h"
 
 
-//C¿â
+// C library
 #include <stdlib.h>
 #include <stdio.h>
 

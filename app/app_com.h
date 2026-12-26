@@ -2,9 +2,9 @@
 #define APP_COM_H
 
 /**
- * Cấu hình qua cổng COM ảo USB (USB AT port của module).
- * Mỗi dòng gõ vào (kết thúc bằng Enter) được chạy như một lệnh SMS
- * (na,... / sa,...), nguồn lệnh "COM"; câu trả lời in lại ra cổng.
+ * Configuration over the USB virtual COM port (module USB AT port).
+ * Each typed line (terminated by Enter) is run as an SMS command
+ * (na,... / sa,...), command source "COM"; the reply is printed back to the port.
  */
 void COM_TaskStart(void);
 

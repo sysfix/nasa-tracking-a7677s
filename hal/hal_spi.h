@@ -1,9 +1,9 @@
 ﻿/**
  * @file    hal_spi.h
- * @brief   HAL - SPI Bus Abstraction (dung cho Flash EN25QH64A / W25Q64)
+ * @brief   HAL - SPI Bus Abstraction (used for Flash EN25QH64A / W25Q64)
  *
- * drv_en25qh64a.c chi goi HAL_SPI_*. Implementation: port/<chip>/port_periph.c
- * dung sAPI_SpiWriteBytesEx / sAPI_SpiReadBytesEx.
+ * drv_en25qh64a.c calls only HAL_SPI_*. Implementation: port/<chip>/port_periph.c
+ * using sAPI_SpiWriteBytesEx / sAPI_SpiReadBytesEx.
  */
 #ifndef HAL_SPI_H
 #define HAL_SPI_H
@@ -14,45 +14,45 @@
 extern "C" {
 #endif
 
-/** Handle dai dien mot SPI bus/device */
+/** Handle representing one SPI bus/device */
 typedef struct {
-    int index;      /**< Chi so SPI (1 = SSP0 tren A7677S MANS) */
-    int _reserved;  /**< Padding / mo rong tuong lai */
+    int index;      /**< SPI index (1 = SSP0 on A7677S MANS) */
+    int _reserved;  /**< Padding / future expansion */
 } HalSpiDev_t;
 
 /**
- * @brief  Khoi tao SPI bus va cau hinh toc do, mode.
- * @param  dev       [out] Handle SPI duoc dien sau khi init thanh cong.
- * @param  spiIndex  Chi so bus SPI (1 tren A7677S MANS).
- * @return 0 neu thanh cong, -1 neu that bai.
+ * @brief  Initialize the SPI bus and configure speed, mode.
+ * @param  dev       [out] SPI handle filled after a successful init.
+ * @param  spiIndex  SPI bus index (1 on A7677S MANS).
+ * @return 0 on success, -1 on failure.
  */
 int HAL_SPI_Init(HalSpiDev_t *dev, int spiIndex);
 
 /**
- * @brief  Ghi du lieu (khong doc phan hoi).
- * @param  dev   Handle SPI.
- * @param  data  Buffer du lieu can ghi.
- * @param  len   So byte can ghi.
- * @return 0 neu thanh cong.
+ * @brief  Write data (do not read a response).
+ * @param  dev   SPI handle.
+ * @param  data  Data buffer to write.
+ * @param  len   Number of bytes to write.
+ * @return 0 on success.
  */
 int HAL_SPI_Write(HalSpiDev_t *dev, const uint8_t *data, uint32_t len);
 
 /**
- * @brief  Ghi lenh roi doc phan hoi (full-duplex theo kieu NOR Flash).
- * @param  dev     Handle SPI.
- * @param  cmd     Buffer lenh (tx).
- * @param  cmdLen  Do dai lenh (bytes).
- * @param  rxBuf   Buffer nhan du lieu tra ve.
- * @param  rxLen   So byte can doc.
- * @return 0 neu thanh cong.
+ * @brief  Write a command then read the response (full-duplex in the NOR Flash style).
+ * @param  dev     SPI handle.
+ * @param  cmd     Command buffer (tx).
+ * @param  cmdLen  Command length (bytes).
+ * @param  rxBuf   Buffer receiving returned data.
+ * @param  rxLen   Number of bytes to read.
+ * @return 0 on success.
  */
 int HAL_SPI_Read(HalSpiDev_t *dev,
                  const uint8_t *cmd, uint32_t cmdLen,
                  uint8_t *rxBuf, uint32_t rxLen);
 
 /**
- * @brief  Dat muc CS tren SPI custom (cho mach dao logic NPN C1815).
- * @param  dev    Handle SPI.
+ * @brief  Set the CS level on custom SPI (for the NPN C1815 logic-inverter circuit).
+ * @param  dev    SPI handle.
  * @param  level  0 = deassert, 1 = assert.
  */
 int HAL_SPI_CustomCsSetLevel(HalSpiDev_t *dev, int level);

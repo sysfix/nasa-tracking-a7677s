@@ -2,7 +2,7 @@
  * @file app_cfg.c
  * @brief Config save/load -- NASA Tracking
  *
- * Luu y: File nay KHONG #include simcom_api.h truc tiep.
+ * Note: This file does NOT #include simcom_api.h directly.
  * File system -> HAL_FS_*, Mutex -> HAL_OS_*, Debug -> HAL_LOG.
  */
 #include "hal/hal_log.h"
@@ -17,7 +17,7 @@
 static AppConfig_t s_cfg;
 static int s_cfgDirty = 0; /* deferred save (driver login/identity) */
 
-/* Bao ve ghi/doc file config: CFG_Save goi tu ca task SMS lan task NASA */
+/* Protect config file read/write: CFG_Save is called from both the SMS task and the NASA task */
 static HalMutexRef_t s_cfgMutex = NULL;
 
 static void CfgLock(void)
@@ -38,7 +38,7 @@ static void CFG_SetDefaults(void)
     strncpy(s_cfg.plate, "51A-12345", sizeof(s_cfg.plate) - 1);
     s_cfg.periodMovingSec  = TRACKING_PERIOD_MOVING_DEFAULT;
     s_cfg.periodStoppedSec = TRACKING_PERIOD_STOPPED_DEFAULT;
-    s_cfg.accMode          = 1; /* mặc định có đấu dây ACC */
+    s_cfg.accMode          = 1; /* default: ACC wire connected */
     s_cfg.speedThreshKph   = TRACKING_SPEED_THRESHOLD_DEFAULT;
     s_cfg.silentMode       = 0;
     s_cfg.doutOn           = 0;
@@ -130,7 +130,7 @@ static void ApplyKeyValue(const char *key, const char *val)
     } else if (strcmp(key, "slpd") == 0) {
         s_cfg.sleepDelaySec = atoi(val);
     } else if (strcmp(key, "slpp") == 0) {
-        /* Khóa "slpw" cũ (3600, lúc chưa dùng) bỏ qua: nhận mặc định mới */
+        /* Ignore old key "slpw" (3600, while unused): take the new default */
         s_cfg.sleepWakeSec = atoi(val);
     } else if (strcmp(key, "mwoff") == 0) {
         s_cfg.motionWakeOff = atoi(val);
@@ -163,13 +163,13 @@ typedef struct {
 static FactoryConfig_t s_factoryCfg;
 
 /*
- * Firmware cũ ghi AppConfig_t ngắn hơn (các trường mới luôn thêm vào CUỐI
- * struct), CRC tính trên độ dài cũ. Thử lần lượt độ dài hiện tại rồi các độ
- * dài cũ để nâng cấp firmware không làm mất cấu hình:
- *  - thiếu trường tắt cảm biến (na,43,off)
- *  - thiếu thêm 4 trường rung (lệnh 43)
- *  - thiếu thêm 3 trường ngủ (lệnh 42)
- * Thêm trường mới vào AppConfig_t thì thêm một dòng vào bảng này.
+ * Old firmware wrote a shorter AppConfig_t (new fields are always appended at the END
+ * of the struct); CRC is computed over the old length. Try the current length then the old
+ * lengths so a firmware upgrade does not lose config:
+ *  - missing sensor-off field (na,43,off)
+ *  - also missing 4 vibration fields (cmd 43)
+ *  - also missing 3 sleep fields (cmd 42)
+ * When adding a new field to AppConfig_t, add a row to this table.
  */
 static const uint32_t s_cfgLegacyTailBytes[] = {
     0,
@@ -245,7 +245,7 @@ void CFG_Load(void)
     CfgLock();
     CFG_SetFactoryDefaults();
 
-    /* 1. Thử đọc từ SPI Flash Sector 0 (Primary) và Sector 1 (Mirror) */
+    /* 1. Try reading SPI Flash Sector 0 (Primary) and Sector 1 (Mirror) */
     CfgFlashSector_t flashSec;
     int primaryOk = 0, mirrorOk = 0;
     uint32_t cfgLen = 0;
@@ -255,7 +255,7 @@ void CFG_Load(void)
             CfgFlashSectorValid(&flashSec, &cfgLen)) {
             primaryOk = 1;
             memcpy(&s_factoryCfg, &flashSec.factory, sizeof(s_factoryCfg));
-            memcpy(&s_cfg, &flashSec.config, cfgLen); /* phần thiếu (bản cũ) giữ mặc định */
+            memcpy(&s_cfg, &flashSec.config, cfgLen); /* missing tail (old record) keeps defaults */
             HAL_LOG("[CFG] Loaded from SPI Flash Sector 0 (Primary) OK (%lu/%lu bytes)",
                     (unsigned long)cfgLen, (unsigned long)sizeof(AppConfig_t));
         }
@@ -277,7 +277,7 @@ void CFG_Load(void)
         return;
     }
 
-    /* 2. Fallback: Doc tu file he thong EFS neu Flash chua ghi hoac loi CRC */
+    /* 2. Fallback: read from EFS filesystem if Flash is unwritten or CRC failed */
     {
         HalFile_t fp = HAL_FS_Open(NASA_CFG_FILE, "rb");
         static char fileBuf[1024];
@@ -340,7 +340,7 @@ void CFG_Load(void)
 
 int CFG_Save(void)
 {
-    /* static: tranh ~1.2KB stack khi goi tu CMD trong task NASA */
+    /* static: avoid ~1.2KB of stack when called from CMD in the NASA task */
     static char s_saveBuf[1024];
     static CfgFlashSector_t s_flashSec;
     int len;
@@ -350,7 +350,7 @@ int CFG_Save(void)
 
     CfgLock();
 
-    /* 1. SPI Flash chi khi EN25 san sang */
+    /* 1. SPI Flash only when EN25 is ready */
     memset(&s_flashSec, 0, sizeof(s_flashSec));
     s_flashSec.magic = CFG_FLASH_MAGIC;
     s_flashSec.version = 1;
@@ -371,7 +371,7 @@ int CFG_Save(void)
         }
     }
 
-    /* 2. EFS luon ghi (fallback khi SPI khong san sang) */
+    /* 2. Always write EFS (fallback when SPI is not ready) */
     len = snprintf(s_saveBuf, sizeof(s_saveBuf),
                    "host=%s\nport=%d\nplate=%s\npmove=%d\npstop=%d\nacc=%d\nspdth=%d\n"
                    "silent=%d\ndout=%d\nph1=%s\nph2=%s\nph3=%s\npark=%d\nrsd=%d\nrsh=%d\n"
@@ -437,12 +437,12 @@ int CFG_GetSpeedThresh(void) { return s_cfg.speedThreshKph; }
 int CFG_GetSilentMode(void) { return s_cfg.silentMode; }
 int CFG_GetGnssMode(void)
 {
-    /* Cấu hình cũ (trước lệnh 3) không có trường này */
+    /* Old config (before cmd 3) does not have this field */
     if (s_cfg.gnssMode < GNSS_MODE_MIN || s_cfg.gnssMode > GNSS_MODE_MAX) return GNSS_MODE_DEFAULT;
     return s_cfg.gnssMode;
 }
 int CFG_GetDout(void) { return s_cfg.doutOn; }
-/* Cấu hình cũ (trước lệnh 42) không có 3 trường ngủ: ngoài khoảng thì dùng mặc định */
+/* Old config (before cmd 42) does not have the 3 sleep fields: out of range uses defaults */
 int CFG_GetSleepEnabled(void) { return s_cfg.sleepEnabled ? 1 : 0; }
 int CFG_GetSleepDelaySec(void)
 {
@@ -452,12 +452,12 @@ int CFG_GetSleepDelaySec(void)
 }
 int CFG_GetSleepWakeSec(void)
 {
-    if (s_cfg.sleepWakeSec == 0) return 0; /* tắt thức định kỳ */
+    if (s_cfg.sleepWakeSec == 0) return 0; /* periodic wake disabled */
     if (s_cfg.sleepWakeSec < SLEEP_WAKE_PERIOD_SEC_MIN || s_cfg.sleepWakeSec > SLEEP_WAKE_PERIOD_SEC_MAX)
         return SLEEP_WAKE_PERIOD_SEC_DEFAULT;
     return s_cfg.sleepWakeSec;
 }
-/* Cấu hình cũ (trước lệnh 43) không có các trường rung: ngoài khoảng thì dùng mặc định */
+/* Old config (before cmd 43) does not have the vibration fields: out of range uses defaults */
 int CFG_GetMotionWakeEnabled(void) { return s_cfg.motionWakeOff ? 0 : 1; }
 int CFG_GetAccelEnabled(void) { return s_cfg.accelOff ? 0 : 1; }
 int CFG_GetMotionDeltaMg(void)
@@ -481,7 +481,7 @@ int CFG_GetMotionWindowSec(void)
 int CFG_GetParkConfirmSec(void) { return s_cfg.parkConfirmSec; }
 int CFG_IsLocked(void)
 {
-    /* Tính năng khóa cấu hình / SĐT trung tâm chưa bật — luôn mở */
+    /* Config lock / center phone feature not enabled — always unlocked */
 #if NASA_LOCK_FEATURE_ENABLE
     if (s_cfg.configLocked) return 1;
     if (s_cfg.operateDays >= NASA_LOCK_AFTER_DAYS) return 1;
@@ -510,7 +510,7 @@ static int PhoneMatch(const char *a, const char *b)
     if (!a || !b || a[0] == '\0' || b[0] == '\0') return 0;
     la = strlen(a);
     lb = strlen(b);
-    /* so khớp đuôi (bỏ mã quốc gia) */
+    /* match suffix (ignore country code) */
     if (la >= 9 && lb >= 9) {
         return strcmp(a + la - 9, b + lb - 9) == 0;
     }
@@ -620,7 +620,7 @@ void CFG_SetSleep(int enabled, int delaySec, int wakeSec)
         s_cfg.sleepDelaySec = delaySec;
     }
     if (wakeSec == 0) {
-        s_cfg.sleepWakeSec = 0; /* tắt thức định kỳ */
+        s_cfg.sleepWakeSec = 0; /* periodic wake disabled */
     } else if (wakeSec > 0) {
         if (wakeSec < SLEEP_WAKE_PERIOD_SEC_MIN) wakeSec = SLEEP_WAKE_PERIOD_SEC_MIN;
         if (wakeSec > SLEEP_WAKE_PERIOD_SEC_MAX) wakeSec = SLEEP_WAKE_PERIOD_SEC_MAX;
@@ -668,7 +668,7 @@ void CFG_SetDriver(const char *name, const char *license, int loggedIn)
         s_cfg.driverLicense[sizeof(s_cfg.driverLicense) - 1] = '\0';
     }
     s_cfg.driverLoggedIn = loggedIn ? 1 : 0;
-    /* Chỉ đánh dirty — flush sau (tránh nest Save trong CMD + Work frame) */
+    /* Only mark dirty — flush later (avoid nested Save in CMD + Work frame) */
     s_cfgDirty = 1;
 }
 

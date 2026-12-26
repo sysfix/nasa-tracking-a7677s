@@ -9,9 +9,9 @@ typedef struct {
     char     plate[24];
     int      periodMovingSec;
     int      periodStoppedSec;
-    int      accMode;           /* 0=không đấu, 1=có đấu, 2=cả hai */
+    int      accMode;           /* 0=not wired, 1=wired, 2=both */
     int      speedThreshKph;    /* cmd 10 */
-    int      silentMode;        /* cmd 11: 0=tắt im lặng, 1=bật */
+    int      silentMode;        /* cmd 11: 0=silent off, 1=on */
     int      doutOn;            /* cmd 16 */
     char     phone1[20];
     char     phone2[20];
@@ -20,21 +20,21 @@ typedef struct {
     int      resetEveryDays;    /* cmd 32 A */
     int      resetAtHour;       /* cmd 32 B */
     int      configLocked;      /* cmd 40 */
-    int      deviceEnabled;     /* cmd 38: 1=mở, 0=sleep */
-    int      operateDays;       /* số ngày đã hoạt động */
+    int      deviceEnabled;     /* cmd 38: 1=on, 0=sleep */
+    int      operateDays;       /* number of days already in operation */
     char     driverName[64];
     char     driverLicense[32];
     int      driverLoggedIn;
-    int      lastMday;          /* Ngày reset odometer gần nhất */
+    int      lastMday;          /* Day of the most recent odometer reset */
     int      gnssMode;          /* cmd 3: 1=GPS+BDS+QZSS, 2=BDS, 3=GPS+QZSS */
-    int      sleepEnabled;      /* cmd 42: ngủ tiết kiệm ắc quy khi ACC tắt */
-    int      sleepDelaySec;     /* cmd 42: ACC tắt + đứng yên bao lâu thì ngủ */
-    int      sleepWakeSec;      /* cmd 42: đang ngủ thì bao lâu thức gửi vị trí, 0 = tắt */
-    int      motionWakeOff;     /* cmd 43: 1 = không thức khi rung (LIS3DSH) */
-    int      motionDeltaMg;     /* cmd 43: ngưỡng = trục lớn nhất lúc đứng yên + ngần này mg */
-    int      motionEvents;      /* cmd 43: số ngắt rung ... */
-    int      motionWindowSec;   /* cmd 43: ... trong ngần này giây thì thức */
-    int      accelOff;          /* na,43,off: 1 = tắt hẳn cảm biến gia tốc LIS3DSH */
+    int      sleepEnabled;      /* cmd 42: sleep to save vehicle battery when ACC is off */
+    int      sleepDelaySec;     /* cmd 42: how long ACC off + stationary before sleep */
+    int      sleepWakeSec;      /* cmd 42: while sleeping, how often to wake and send position, 0 = off */
+    int      motionWakeOff;     /* cmd 43: 1 = do not wake on vibration (LIS3DSH) */
+    int      motionDeltaMg;     /* cmd 43: threshold = largest axis while stationary + this many mg */
+    int      motionEvents;      /* cmd 43: number of vibration interrupts ... */
+    int      motionWindowSec;   /* cmd 43: ... within this many seconds to wake */
+    int      accelOff;          /* na,43,off: 1 = fully disable the LIS3DSH accelerometer */
 } AppConfig_t;
 
 typedef struct {
@@ -98,9 +98,9 @@ void CFG_SetParkConfirmSec(int sec);
 void CFG_SetResetSchedule(int days, int hour);
 void CFG_SetLocked(int locked);
 void CFG_SetDeviceEnabled(int enabled);
-/** Ngủ tiết kiệm ắc quy (lệnh 42). delaySec / wakeSec < 0 = giữ nguyên; ngoài khoảng cho phép thì kẹp lại */
+/** Battery-saving sleep (command 42). delaySec / wakeSec < 0 = leave unchanged; values outside the allowed range are clamped */
 void CFG_SetSleep(int enabled, int delaySec, int wakeSec);
-/** Tham số < 0 = giữ nguyên */
+/** Parameter < 0 = leave unchanged */
 void CFG_SetMotionWake(int enabled, int deltaMg, int events, int windowSec);
 void CFG_SetAccelEnabled(int enabled);
 void CFG_SetDriver(const char *name, const char *license, int loggedIn);

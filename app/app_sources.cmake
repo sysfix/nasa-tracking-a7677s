@@ -1,15 +1,15 @@
-# Danh sách nguồn của ứng dụng NASA Tracking.
+# Source list for the NASA Tracking application.
 #
-# CMakeLists.txt gốc (của SDK) chỉ cần một dòng:
+# The original SDK CMakeLists.txt only needs one line:
 #     INCLUDE(${CMAKE_SOURCE_DIR}/app/app_sources.cmake)
-# Khi nâng SDK, chép đè CMakeLists.txt mới rồi thêm lại dòng đó vào nhánh
-# CONFIG_SIMCOM_PROTOCOL_V1, thay cho SET(app_src sc_application.c).
-# Điểm vào của SDK (userSpaceEntry) nằm ở port/simcom_a7677s/port_entry.c.
+# When upgrading the SDK, overwrite with the new CMakeLists.txt then add that line back on the
+# CONFIG_SIMCOM_PROTOCOL_V1 branch, instead of SET(app_src sc_application.c).
+# The SDK entry point (userSpaceEntry) is in port/simcom_a7677s/port_entry.c.
 #
-#   app/                  code nghiệp vụ + driver ngoại vi (chỉ gọi hal/*.h)
-#   hal/                  giao diện HAL (*.h)
-#   port/simcom_a7677s/   cài đặt HAL cho SIMCom A7677S (nơi duy nhất gọi sAPI_*),
-#                         board_pins.h (chân / kênh của module)
+#   app/                  application logic + peripheral drivers (call only hal/*.h)
+#   hal/                  HAL interfaces (*.h)
+#   port/simcom_a7677s/   HAL implementation for SIMCom A7677S (the only place that calls sAPI_*),
+#                         board_pins.h (module pins / channels)
 
 SET(NASA_APP_DIR  ${CMAKE_CURRENT_LIST_DIR})
 SET(NASA_ROOT_DIR ${CMAKE_CURRENT_LIST_DIR}/..)
@@ -33,7 +33,7 @@ SET(app_src
     ${NASA_APP_DIR}/app_cfg.c
     ${NASA_APP_DIR}/app_backup.c
     ${NASA_APP_DIR}/app_utils.c
-    # Phần phụ thuộc SDK: chỉ đổi các file này khi đổi chip / SDK
+    # SDK-dependent files: change these only when changing chip / SDK
     ${NASA_PORT_DIR}/port_entry.c
     ${NASA_PORT_DIR}/port_log.c
     ${NASA_PORT_DIR}/port_os.c
@@ -44,14 +44,14 @@ SET(app_src
     ${NASA_PORT_DIR}/port_fs_fota.c
 )
 
-# CMakeLists.txt của SDK cũ tự thêm cờ này khi có scfw_socket_errno.h; SDK 11/2024 bỏ.
-# Giữ lại ở đây để mã errno socket như cũ (và không cảnh báo "EDEADLK redefined"...).
+# Older SDK CMakeLists.txt added this flag automatically when scfw_socket_errno.h was present; SDK 11/2024 dropped it.
+# Keep it here so socket errno codes stay the same (and to avoid the "EDEADLK redefined" warning...).
 if (EXISTS ${CMAKE_SOURCE_DIR}/sc_lib/${SCMODULE}/inc/scfw_socket_errno.h)
     ADD_DEFINITIONS(-DUSE_LWIP_ERRNO)
 endif()
 
-# NASA_ROOT_DIR: cho #include "hal/hal_xxx.h"; hal/: cho #include "hal_xxx.h" trong port;
-# NASA_PORT_DIR: cho #include "board_pins.h" (app_config.h) và "port_sdk.h"
+# NASA_ROOT_DIR: for #include "hal/hal_xxx.h"; hal/: for #include "hal_xxx.h" in the port;
+# NASA_PORT_DIR: for #include "board_pins.h" (app_config.h) and "port_sdk.h"
 INCLUDE_DIRECTORIES(
     ${NASA_APP_DIR}
     ${NASA_ROOT_DIR}

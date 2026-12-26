@@ -2,19 +2,19 @@
  * @file app_indication.h
  * @brief LED / ACC Status Indication Module -- NASA Tracking
  *
- * Quan ly status LEDs (GNSS, NET, PWR), doc chan ACC in voi debounce,
- * dong bo relay DOUT, va giam sat Watchdog timeout.
+ * Manage status LEDs (GNSS, NET, PWR), read the ACC input with debounce,
+ * synchronize the DOUT relay, and monitor Watchdog timeout.
  */
 #ifndef APP_INDICATION_H
 #define APP_INDICATION_H
 
 /**
- * Khởi động Task chỉ thị LED / ACC / Watchdog nền.
- * @return 0 nếu thành công, -1 nếu thất bại.
+ * Start the background LED / ACC / Watchdog indication task.
+ * @return 0 on success, -1 on failure.
  */
 int INDICATION_TaskStart(void);
 
-/** Thức gpio_status đang chờ lúc ngủ sâu (gọi khi ra khỏi ngủ) */
+/** Wake gpio_status while it is waiting in deep sleep (called when leaving sleep) */
 void INDICATION_Wake(void);
 
 #endif /* APP_INDICATION_H */

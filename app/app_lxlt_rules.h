@@ -1,6 +1,6 @@
 /**
  * @file app_lxlt_rules.h
- * @brief Module Quy tắc Lái xe liên tục LXLT / Phiên làm việc (Bản tin !NASA,5) -- Pure C Logic
+ * @brief LXLT (continuous driving) / work-session rules module (!NASA,5 frames) -- Pure C Logic
  */
 #ifndef APP_LXLT_RULES_H
 #define APP_LXLT_RULES_H
@@ -9,15 +9,15 @@
 #include <stddef.h>
 #include "app_gps.h"
 
-#define WORK_LXLT_LIMIT_MIN      240 /* 4 tiếng = 240 phút */
-#define WORK_LOGOUT_STOP_SEC     900 /* Dừng 15 phút thì tự động đăng xuất */
-#define WORK_PERIODIC_SEC        60  /* Báo 5-2 mỗi 60 giây khi đang trong phiên */
+#define WORK_LXLT_LIMIT_MIN      240 /* 4 hours = 240 minutes */
+#define WORK_LOGOUT_STOP_SEC     900 /* Stopped 15 minutes then auto logout */
+#define WORK_PERIODIC_SEC        60  /* Report 5-2 every 60 seconds while in a session */
 
 typedef enum {
     LXLT_EVENT_NONE = 0,
-    LXLT_EVENT_SEND_TYPE1 = 1, /* Bắt đầu phiên làm việc (5-1) */
-    LXLT_EVENT_SEND_TYPE2 = 2, /* Báo phiên làm việc định kỳ (5-2) */
-    LXLT_EVENT_SEND_TYPE3 = 3  /* Kết thúc phiên làm việc (5-3) */
+    LXLT_EVENT_SEND_TYPE1 = 1, /* Work session started (5-1) */
+    LXLT_EVENT_SEND_TYPE2 = 2, /* Periodic work-session report (5-2) */
+    LXLT_EVENT_SEND_TYPE3 = 3  /* Work session ended (5-3) */
 } LxltEventType_t;
 
 typedef struct {
@@ -25,7 +25,7 @@ typedef struct {
     char            dateTime[40];
     double          lat;
     double          lon;
-    char            endDateTime[40]; /* 5-3: thời điểm xe bắt đầu dừng ("" = dùng dateTime) */
+    char            endDateTime[40]; /* 5-3: time the vehicle started stopping ("" = use dateTime) */
 } LxltEvent_t;
 
 typedef struct {
@@ -38,20 +38,20 @@ typedef struct {
     int      workStopPending;
     uint32_t workStopStartTick;
     int      workWasMoving;
-    int      driveMinToday;       /* Tổng số phút lái xe tích lũy trong ngày (LXTN) */
+    int      driveMinToday;       /* Accumulated driving minutes today (LXTN) */
     uint32_t driveAccumSecToday;
-    int      lxltOver4hCount;    /* Số lần vi phạm lái xe liên tục quá 4h trong ngày */
+    int      lxltOver4hCount;    /* Number of LXLT (continuous driving) violations over 4 h today */
     int      lxltCounted4h;
     double   workOdomStartKm;
     uint32_t workLastAccumTick;
-    uint32_t workEndTick;        /* tick kết thúc phiên vừa đóng (để 5-3 báo đúng số phút) */
-    char     workStopDT[40];     /* thời điểm / vị trí xe bắt đầu dừng */
+    uint32_t workEndTick;        /* tick when the just-closed session ended (so 5-3 reports the correct minutes) */
+    char     workStopDT[40];     /* time / position when the vehicle started stopping */
     double   workStopLat;
     double   workStopLon;
 } LxltState_t;
 
 void LxltRules_Init(LxltState_t *state);
-/** Sang ngày mới; oldTotalKm = km ngày ngay trước khi reset về 0 */
+/** New calendar day; oldTotalKm = daily km immediately before reset to 0 */
 void LxltRules_ResetDailyCount(LxltState_t *state, double oldTotalKm);
 
 int  LxltRules_WorkLxltMinutes(const LxltState_t *state, uint32_t nowTick, uint32_t ticksPerSec);
@@ -65,8 +65,8 @@ void LxltRules_EndSession(LxltState_t *state, const char *dateTime, double lat, 
                            uint32_t nowTick, uint32_t ticksPerSec, LxltEvent_t *outEvent);
 
 /**
- * @brief Xử lý quy tắc phiên làm việc & kiểm tra vi phạm LXLT > 4h
- * @return 1 nếu có sự kiện LXLT phát sinh (outEvent), 0 nếu không
+ * @brief Process work-session rules and check LXLT (continuous driving) > 4 h violations
+ * @return 1 if an LXLT event occurred (outEvent), 0 otherwise
  */
 int LxltRules_Process(LxltState_t *state, const GpsSnapshot_t *gps,
                       int isMoving, uint32_t nowTick, uint32_t ticksPerSec,

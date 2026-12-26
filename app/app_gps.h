@@ -3,23 +3,23 @@
 
 #include <stdint.h>
 
-/* Nguon cua lat / lon trong GpsSnapshot_t */
-#define GPS_SRC_NONE  0  /* chua tung co vi tri: lat / lon = 0,0 */
-#define GPS_SRC_GNSS  1  /* fix GNSS hien tai (valid = 1) */
-#define GPS_SRC_HOLD  2  /* vi tri GNSS hop le gan nhat (co the doc lai tu file sau khoi dong) */
-#define GPS_SRC_LBS   3  /* vi tri theo tram phat song, do chinh xac accM met */
+/* Source of lat / lon in GpsSnapshot_t */
+#define GPS_SRC_NONE  0  /* never had a position: lat / lon = 0,0 */
+#define GPS_SRC_GNSS  1  /* current GNSS fix (valid = 1) */
+#define GPS_SRC_HOLD  2  /* last valid GNSS position (may be reloaded from file after boot) */
+#define GPS_SRC_LBS   3  /* cell-tower (LBS) position, accuracy accM meters */
 
 typedef struct {
-    double   lat;          /* Vi do (do thap phan, 0.0 = khong hop le) */
-    double   lon;          /* Kinh do (do thap phan) */
-    double   speedKph;     /* Van toc km/h */
-    double   headingDeg;   /* Huong (do) */
-    int      satellites;   /* So ve tinh */
-    double   totalKm;      /* Quang duong trong ngay (km) */
-    uint32_t fixTick;      /* Tick cua mau GNSS cuoi co vi tri */
-    int      valid;        /* 1 = co fix GNSS hop le va con moi */
+    double   lat;          /* Latitude (decimal degrees, 0.0 = invalid) */
+    double   lon;          /* Longitude (decimal degrees) */
+    double   speedKph;     /* Speed km/h */
+    double   headingDeg;   /* Heading (degrees) */
+    int      satellites;   /* Satellite count */
+    double   totalKm;      /* Distance traveled today (km) */
+    uint32_t fixTick;      /* Tick of the last GNSS sample with a position */
+    int      valid;        /* 1 = valid GNSS fix that is still fresh */
     int      source;       /* GPS_SRC_* */
-    int      accM;         /* Do chinh xac (m) khi source = GPS_SRC_LBS, 0 neu khong biet */
+    int      accM;         /* Accuracy (m) when source = GPS_SRC_LBS, 0 if unknown */
 } GpsSnapshot_t;
 
 void GPS_Init(void);
@@ -33,11 +33,11 @@ int GPS_IsParked(void);
 int GPS_FormatLocalDateTime(char *dateTime, uint32_t dateTimeSize);
 void GPS_OnUrcString(const char *gpsUrc);
 
-/** Gọi mỗi vòng khi đang có phiên với Server: tải AGPS nếu lâu chưa có fix */
+/** Call every loop while a Server session is active: download AGPS if there has been no fix for a long time */
 void GPS_AgpsPoll(void);
 
-/** Gọi mỗi vòng khi đang có phiên với Server (GNSS đang bật): hỏi vị trí LBS
- *  khi mất GPS theo các điều kiện LBS_* trong app_config.h */
+/** Call every loop while a Server session is active (GNSS powered): query LBS position
+ *  when GPS is lost, using the LBS_* conditions in app_config.h */
 void GPS_LbsPoll(void);
 
 #endif /* APP_GPS_H */

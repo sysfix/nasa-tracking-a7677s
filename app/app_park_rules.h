@@ -1,6 +1,6 @@
 /**
  * @file app_park_rules.h
- * @brief Module Quy tắc đỗ xe (Bản tin !NASA,6) -- Pure C Logic
+ * @brief Parking rules module (!NASA,6 frames) -- Pure C Logic
  */
 #ifndef APP_PARK_RULES_H
 #define APP_PARK_RULES_H
@@ -14,9 +14,9 @@
 
 typedef enum {
     PARK_EVENT_NONE = 0,
-    PARK_EVENT_SEND_TYPE1 = 1, /* Bắt đầu đỗ (6-1) */
-    PARK_EVENT_SEND_TYPE2 = 2, /* Báo đỗ định kỳ (6-2) */
-    PARK_EVENT_SEND_TYPE3 = 3  /* Bắt đầu di chuyển lại (6-3) */
+    PARK_EVENT_SEND_TYPE1 = 1, /* Parking started (6-1) */
+    PARK_EVENT_SEND_TYPE2 = 2, /* Periodic parked report (6-2) */
+    PARK_EVENT_SEND_TYPE3 = 3  /* Movement resumed (6-3) */
 } ParkEventType_t;
 
 typedef struct {
@@ -38,18 +38,18 @@ typedef struct {
     int      parkDailyCount;
     uint32_t park61Tick;
     int      pendingSend63;
-    int      holdPeriodic;   /* 1 = không gửi 6-2 theo chu kỳ (thiết bị đang ngủ) */
-    int      forceReport;    /* 1 = gửi một 6-2 ở lần xử lý tới (lần thức định kỳ) */
+    int      holdPeriodic;   /* 1 = do not send 6-2 on the periodic interval (device is sleeping) */
+    int      forceReport;    /* 1 = send one 6-2 on the next process pass (periodic wake) */
 } ParkState_t;
 
 void ParkRules_Init(ParkState_t *state);
 void ParkRules_ResetDailyCount(ParkState_t *state);
-/** Đang đỗ: gửi một bản tin 6-2 ở lần ParkRules_Process tới, bất kể chu kỳ */
+/** While parked: send one 6-2 frame on the next ParkRules_Process, regardless of the interval */
 void ParkRules_RequestReport(ParkState_t *state);
 
 /**
- * @brief Xử lý quy tắc đỗ xe định kỳ & chuyển trạng thái
- * @return 1 nếu có sự kiện đỗ xe phát sinh (outEvent), 0 nếu không
+ * @brief Process periodic parking rules and state transitions
+ * @return 1 if a parking event occurred (outEvent), 0 otherwise
  */
 int ParkRules_Process(ParkState_t *state, const GpsSnapshot_t *gps,
                       int isParked, int isMoving,

@@ -11,8 +11,8 @@
 #define __APP_VERSION_H__
 
 #ifndef CUS_TBDTU
-//#define APP_VERSION "_APP_cusname_V123_230601"   //_APP_客户名（4-8位）_V版本号_年月日
-#define APP_VERSION "" //_APP_客户名（4-8位）_V版本号_年月日,注意，一定加上一个下划线
+//#define APP_VERSION "_APP_cusname_V123_230601"   //_APP_<customer name (4-8 chars)>_V<version>_YYYYMMDD
+#define APP_VERSION "" //_APP_<customer name (4-8 chars)>_V<version>_YYYYMMDD; note: always include a leading underscore
 #endif
 
 #endif

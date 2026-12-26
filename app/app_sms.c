@@ -2,8 +2,8 @@
  * @file app_sms.c
  * @brief SMS management module -- NASA Tracking
  *
- * Luu y: File nay KHONG #include simcom_api.h / simcom_common.h truc tiep.
- * Moi tuong tac SMS di qua HAL_SMS_*.
+ * Note: This file does NOT #include simcom_api.h / simcom_common.h directly.
+ * All SMS interaction goes through HAL_SMS_*.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -15,8 +15,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-/* CNMI (1,2,1,0,0,0) → SC_URC_NEW_MSG_IND + index; khớp SmsReceiverTask */
-/* CNMI (1,2,1,0,0,0) -> SC_URC_NEW_MSG_IND + index; khop SmsReceiverTask */
+/* CNMI (1,2,1,0,0,0) → SC_URC_NEW_MSG_IND + index; matches SmsReceiverTask */
+/* CNMI (1,2,1,0,0,0) -> SC_URC_NEW_MSG_IND + index; matches SmsReceiverTask */
 static int SMS_ConfigureModem(void)
 {
     if (HAL_SMS_SetFormat(1) != 0) {
@@ -35,7 +35,7 @@ static int SMS_ConfigureModem(void)
 
 void SMS_Init(void)
 {
-    /* Co the fail neu SIM chua ready -- SmsReceiverTask se retry */
+    /* May fail if SIM is not ready -- SmsReceiverTask will retry */
     (void)SMS_ConfigureModem();
 }
 
@@ -74,8 +74,8 @@ void SMS_Command_Execute(const char *body, const char *src)
     CMD_Execute(body, src, NULL, NULL, NULL);
 }
 
-/* Chuỗi trong nháy có phải số điện thoại không: bắt đầu '+' hoặc chữ số,
- * còn lại toàn chữ số, dài >= 8 ký tự số */
+/* Whether a quoted string is a phone number: starts with '+' or a digit,
+ * remaining characters all digits, length >= 8 digits */
 static int LooksLikePhone(const char *s)
 {
     int digits = 0;
@@ -93,8 +93,8 @@ static int LooksLikePhone(const char *s)
 static void ExtractPhoneFromPayload(const char *payload, char *out, int outsz)
 {
     /*
-     * Response +CMGR/+CMT có nhiều chuỗi trong nháy, chuỗi đầu có thể là
-     * "REC UNREAD" — duyệt tất cả và chọn chuỗi trông giống số điện thoại.
+     * +CMGR/+CMT response has several quoted strings; the first may be
+     * "REC UNREAD" — scan all of them and pick the one that looks like a phone number.
      */
     const char *p;
     if (!payload || !out || outsz <= 0) return;

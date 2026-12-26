@@ -17,13 +17,13 @@ SET(STDLIB
     ${GCC_ARM_TOOLCHAIN_DIR}/lib/gcc/arm-none-eabi/${GCC_VERSION}/${GCC_STDLIB_TARGET_PATH}/libgcc.a"
 )
 
-#支持的编程语言配置
+# Supported programming languages
 enable_language(ASM)
 
-#项目名称
+# Project name
 PROJECT(userspace)
 
-# 项目配置
+# Project configuration
 INCLUDE("${CMAKE_SOURCE_DIR}/config/buildOptions.cmake")
 configure_file(
     "${PROJECT_SOURCE_DIR}/config/userspaceConfig.h.in"
@@ -32,7 +32,7 @@ configure_file(
 
 if(NOT DEFINED MODULE_LIST)
 
-    # 预定义
+    # Predefined macros
     if(PROJECT_YSZNBG)
         ADD_DEFINITIONS(-DHOST_NAME="${SCMODULE}")
     endif(PROJECT_YSZNBG)
@@ -49,7 +49,7 @@ if(NOT DEFINED MODULE_LIST)
     endif()
 
 
-    # 编译子目录
+    # Compile subdirectories
     if(NOT DEFINED SIMCOM_SDK)
         if(DEFINED QL)
             add_subdirectory(./ql_lib ql_lib)
@@ -80,7 +80,7 @@ if(NOT DEFINED MODULE_LIST)
         add_subdirectory(./application/topband topband)
     endif(PROJECT_TBDTU)
 
-    # 外部库列表
+    # External library list
     add_library(third_libs OBJECT IMPORTED GLOBAL)
 
     if(DEFINED THIRD_LIB)
@@ -129,7 +129,7 @@ if(NOT DEFINED MODULE_LIST)
         )
     endif(PROJECT_YSZNBG)
 
-    # app源码及编译目标文件定义
+    # App sources and compile target definitions
     # AUX_SOURCE_DIRECTORY(./ app_src)
     if(DEFINED QL)
     SET(app_src ql_application.c)
@@ -149,7 +149,7 @@ if(NOT DEFINED MODULE_LIST)
         )
     endif()
     else()
-    # NASA Tracking: thay cho SET(app_src main.c) của SDK
+    # NASA Tracking: replaces the SDK SET(app_src main.c)
     INCLUDE(${CMAKE_SOURCE_DIR}/app/app_sources.cmake)
     INCLUDE_DIRECTORIES(
         ./config
@@ -173,9 +173,9 @@ if(NOT DEFINED MODULE_LIST)
     set_target_properties(userspace PROPERTIES SUFFIX ".elf")
     set_target_properties(userspace PROPERTIES OUTPUT_NAME ${APP_NAME})
 
-    # NASA Tracking: bỏ thư viện mẫu user_source của SDK (add_subdirectory + target_link_libraries)
+    # NASA Tracking: omit the SDK sample user_source library (add_subdirectory + target_link_libraries)
 
-    # 连接目标配置
+    # Link target configuration
     if(DEFINED QL)
         if(NOT DEFINED SIMCOM_SDK)
             target_link_libraries(userspace PRIVATE ql_lib)
@@ -210,7 +210,7 @@ if(NOT DEFINED MODULE_LIST)
         target_link_libraries(userspace PRIVATE topband)
     endif(PROJECT_TBDTU)
 
-    # 设置连接脚本
+    # Set the linker script
     SET(LINK_SCRIP "${CMAKE_CURRENT_SOURCE_DIR}/config/${SCMODULE}_linkscript.ld")
 
     TARGET_LINK_OPTIONS(userspace PRIVATE
@@ -218,7 +218,7 @@ if(NOT DEFINED MODULE_LIST)
         -NOSTDLIB ${SDK_ADD_PRIV_WRAPFLAGS}
     )
 
-    # 连接参数配置
+    # Linker argument configuration
     SET(SDK_ADD_PRIV_WRAPFLAGS
         --wrap=fopen
         --wrap=fclose
@@ -232,12 +232,12 @@ if(NOT DEFINED MODULE_LIST)
     )
 
 
-    # 库文件输出路径
+    # Library output path
     SET(LIBRARY_OUTPUT_PATH ${PROJECT_BINARY_DIR}/lib)
 
 endif(NOT DEFINED MODULE_LIST)
 
-# 自定义命令
+# Custom commands
 # add_custom_command(
 #     TARGET userspace
 #     POST_BUILD
@@ -247,7 +247,7 @@ endif(NOT DEFINED MODULE_LIST)
 # )
 
 if(NOT DEFINED SIMCOM_SDK)
-# 安装SDK包
+# Install the SDK package
     SET(CMAKE_INSTALL_PREFIX ${PROJECT_SOURCE_DIR})  # default is /usr/local
 
     # install tools

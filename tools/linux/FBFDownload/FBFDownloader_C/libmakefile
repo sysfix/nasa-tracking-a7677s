@@ -10,7 +10,7 @@ RM    =      rm
 CP    =      cp
 ECHO  =      echo
 TARGET     = libfbfdown.a
-include    tool.mak    #°üº¬×Ómakefile
+include    tool.mak    # Include the child makefile
 BASE:=$(shell pwd)
 LIBS = -lpthread
 INCLUDES = -I./ 

@@ -2,8 +2,8 @@
  * @file drv_en25qh64a.c
  * @brief SPI NOR Flash driver (EN25QH64A / W25Q64)
  *
- * Luu y: File nay KHONG #include simcom_api.h truc tiep.
- * Moi tuong tac phần cứng di qua HAL layer.
+ * Note: This file does NOT #include simcom_api.h directly.
+ * All hardware interaction goes through the HAL layer.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -19,12 +19,12 @@ static int          s_isInitialized = 0;
 static HalMutexRef_t s_spiMutex = NULL;
 
 /*
- * CS Flash lai bang GPIO FLASH_SPI_CS_PIN, muc chon chip FLASH_SPI_CS_ACTIVE_LEVEL
- * (0 = noi thang CS#; 1 = qua NPN C1815 dao logic nhu board cu pin19).
+ * Flash CS is driven by GPIO FLASH_SPI_CS_PIN, chip-select level FLASH_SPI_CS_ACTIVE_LEVEL
+ * (0 = CS# wired directly; 1 = through NPN C1815 inverted logic like the old board pin19).
  *
- * Dung HAL_GPIO_Write (khong goi sAPI_GpioSetValue truc tiep).
+ * Use HAL_GPIO_Write (do not call sAPI_GpioSetValue directly).
  */
-static int s_csActiveLevel = FLASH_SPI_CS_ACTIVE_LEVEL; /* muc GPIO de chon flash */
+static int s_csActiveLevel = FLASH_SPI_CS_ACTIVE_LEVEL; /* GPIO level to select flash */
 
 static void EN25_CS_Assert(void)
 {
@@ -58,10 +58,10 @@ static void EN25_Unlock(void)
 }
 
 /*
- * Gui lenh Write Enable va kiem tra bit WEL. CS# di qua transistor dao nen len
- * muc cao cham; neu flash chua nhan WREN thi lenh ghi/xoa ke tiep bi bo qua ma
- * khong bao loi -> gui lai toi da 3 lan. Van khong thay WEL thi chi canh bao va
- * de lop tren phat hien bang doc lai (khong chan han viec ghi).
+ * Send Write Enable and check the WEL bit. CS# goes through an inverting transistor so it rises
+ * slowly; if the flash has not accepted WREN the next write/erase is ignored with
+ * no error -> retry up to 3 times. If WEL is still not seen, only warn and
+ * let the upper layer detect it by readback (do not block the write entirely).
  */
 static void EN25_WriteEnable(void)
 {
@@ -132,14 +132,14 @@ static int EN25_IdLooksValid(uint8_t mfrId, uint16_t devId)
 {
     if (mfrId == 0x00 || mfrId == 0xFF) return 0;
     if (devId == 0x0000 || devId == 0xFFFF) return 0;
-    /* Chấp nhận Winbond/EON/GigaDevice/Macronix/Micron và JEDEC ID khác 0/FF */
+    /* Accept Winbond/EON/GigaDevice/Macronix/Micron and any JEDEC ID other than 0/FF */
     (void)devId;
     return 1;
 }
 
 /**
- * Thu doc JEDEC ID tren 1 kenh SPI voi 1 muc CS.
- * @return 0 neu flash tra loi ID hop le
+ * Try reading JEDEC ID on 1 SPI channel with 1 CS level.
+ * @return 0 if flash replies with a valid ID
  */
 static int EN25_Probe(int spiIndex, int csActiveLevel, uint8_t *mfrId, uint16_t *devId)
 {
@@ -169,7 +169,7 @@ static int EN25_Probe(int spiIndex, int csActiveLevel, uint8_t *mfrId, uint16_t 
 
 int EN25_Init(void)
 {
-    /* Kenh cau hinh truoc, sau do cac kenh con lai (SDK khong ghi ro chi so nao la SSP0) */
+    /* Configured channel first, then the remaining channels (SDK does not document which index is SSP0) */
     static const int spiCandidates[] = { FLASH_SPI_INDEX, 0, 1, 2 };
     uint8_t  mfrId = 0;
     uint16_t devId = 0;
@@ -180,7 +180,7 @@ int EN25_Init(void)
         HAL_OS_MutexCreate(&s_spiMutex);
     }
 
-    /* Muc CS theo schematic truoc; muc nguoc lai chi de chan doan mach */
+    /* Schematic CS level first; the opposite level is only for circuit diagnosis */
     for (csTry = 0; csTry < 2; csTry++) {
         int csLevel = csTry ? !FLASH_SPI_CS_ACTIVE_LEVEL : FLASH_SPI_CS_ACTIVE_LEVEL;
         for (i = 0; i < sizeof(spiCandidates) / sizeof(spiCandidates[0]); i++) {
@@ -197,7 +197,7 @@ int EN25_Init(void)
     }
 
     HAL_LOG("[EN25/Flash] Flash Init Failed on all SPI channels (csPin=%d)", FLASH_SPI_CS_PIN);
-    /* Tra CS ve muc nghi theo schematic */
+    /* Restore CS to the schematic idle level */
     s_csActiveLevel = FLASH_SPI_CS_ACTIVE_LEVEL;
     HAL_GPIO_Config(FLASH_SPI_CS_PIN, HAL_GPIO_OUT,
                     s_csActiveLevel ? HAL_GPIO_PULL_DOWN : HAL_GPIO_PULL_UP);
@@ -241,7 +241,7 @@ out:
 
 static int EN25_WritePageInternal(uint32_t addr, const uint8_t *buf, uint32_t len)
 {
-    /* Lenh + dia chi + du lieu gui trong 1 lan truyen SPI duy nhat (goi khi da giu khoa) */
+    /* Command + address + data sent in a single SPI transfer (called while holding the lock) */
     static uint8_t txBuf[4 + EN25_PAGE_SIZE];
 
     if (!buf || len == 0 || len > EN25_PAGE_SIZE || (addr + len) > EN25_FLASH_SIZE) return -1;
