@@ -1,8 +1,8 @@
 /**
  * @file    port_gnss.c
- * @brief   HAL_GNSS: gnss_task (URC GNSS), che do ve tinh, AGPS, RTC, LBS -- SIMCom A7677S OpenSDK
+ * @brief   HAL_GNSS: gnss_task (GNSS URC), constellation mode, AGPS, RTC, LBS -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"
@@ -51,8 +51,8 @@ static sTaskRef s_gnssTaskRef = NULL;
 static uint8_t  s_gnssTaskStack[1024 * 4];
 
 /*
- * Che do ve tinh: chip Unicorecomm ban trong nuoc, SDK ban nay chi co
- * 1 = GPS+BeiDou+QZSS, 2 = BeiDou, 3 = GPS+QZSS (khong co Galileo/GLONASS).
+ * Constellation mode: domestic Unicorecomm chip; this SDK only has
+ * 1 = GPS+BeiDou+QZSS, 2 = BeiDou, 3 = GPS+QZSS (no Galileo/GLONASS).
  */
 static volatile int s_gnssWantMode = SC_GNSS_MODE_GPS_BDS_QZSS;
 static volatile int s_gnssStarted = 0;
@@ -76,7 +76,7 @@ int HAL_GNSS_SetMode(int mode)
 {
     if (mode < SC_GNSS_MODE_GPS_BDS_QZSS || mode > SC_GNSS_MODE_GPS_QZSS) return -1;
     s_gnssWantMode = mode;
-    if (!s_gnssStarted) return 0; /* ap dung khi task GNSS bat chip */
+    if (!s_gnssStarted) return 0; /* applied when the GNSS task powers on the chip */
     return GnssApplyMode();
 }
 
@@ -86,8 +86,8 @@ int HAL_GNSS_GetMode(void)
     return (int)sAPI_GnssModeGet();
 }
 
-/* Che do giu tinh (A76xx GNSS Application Note: chong troi khi dung yen) */
-static volatile int s_gnssStaticHoldCms = -1; /* -1 = khong gui lenh, de mac dinh chip */
+/* Static-hold mode (A76xx GNSS Application Note: prevent drift while stationary) */
+static volatile int s_gnssStaticHoldCms = -1; /* -1 = do not send the command, leave chip default */
 
 static int GnssApplyStaticHold(void)
 {
@@ -109,8 +109,8 @@ int HAL_GNSS_SetStaticHold(int cmPerSec)
     return GnssApplyStaticHold();
 }
 
-/* AGPS: sAPI_GnssAgpsSeviceOpen mo socket toi may chu AGNSS va cho, nen chay
- * trong task rieng de khong chan task GNSS (mat URC) hay task NASA (watchdog) */
+/* AGPS: sAPI_GnssAgpsSeviceOpen opens a socket to the AGNSS server and waits, so it runs
+ * in a dedicated task to avoid blocking the GNSS task (lost URC) or the NASA task (watchdog) */
 static sTaskRef s_agpsTaskRef = NULL;
 static uint8_t  s_agpsTaskStack[1024 * 4];
 static volatile int s_agpsRequested = 0;
@@ -121,7 +121,7 @@ static void sTask_Agps(void *argv)
     (void)argv;
     for (;;) {
         if (!s_agpsRequested) {
-            /* GNSS tat (ngu sau) thi khong co yeu cau AGPS: cho 60 s / lan */
+            /* GNSS off (deep sleep) then no AGPS request: wait 60 s / cycle */
             sAPI_TaskSleep(s_gnssStarted ? 200 : 60 * 200);
             continue;
         }
@@ -163,8 +163,8 @@ int HAL_GNSS_AgpsRequest(void)
     return 0;
 }
 
-/* LBS: sAPI_LocGet mo ket noi toi may chu LBS cua SIMCom va tra ket qua qua
- * message queue (toi ~9 s), nen chay trong task rieng nhu AGPS */
+/* LBS: sAPI_LocGet opens a connection to the SIMCom LBS server and returns the result via
+ * a message queue (up to ~9 s), so it runs in a dedicated task like AGPS */
 static sTaskRef s_lbsTaskRef = NULL;
 static uint8_t  s_lbsTaskStack[1024 * 4];
 static sMsgQRef s_lbsRespQ = NULL;
@@ -192,7 +192,7 @@ static void LbsQueryOnce(HalLbsResult_t *res)
     UINT32 waitTicks = s_lbsTimeoutSec * 200u;
 
     memset(res, 0, sizeof(*res));
-    LbsDrainQueue(); /* ket qua tre cua lan hoi truoc (da het gio) */
+    LbsDrainQueue(); /* late result from the previous query (already timed out) */
     rc = sAPI_LocGet(0, s_lbsRespQ, 1);
     if (rc != SC_LBS_SUCCESS) {
         res->errCode = -1;
@@ -216,7 +216,7 @@ static void LbsQueryOnce(HalLbsResult_t *res)
             SC_lbs_info_t *info = (SC_lbs_info_t *)msg.arg3;
             res->errCode = (int)info->u8ErrorCode;
             if (info->u8ErrorCode == 0) {
-                /* SDK tra do * 1e6; ep int32 de giu dau (Nam / Tay) */
+                /* SDK returns degrees * 1e6; cast to int32 to keep the sign (South / West) */
                 res->lat = (double)(int32_t)info->u32Lat / 1000000.0;
                 res->lon = (double)(int32_t)info->u32Lng / 1000000.0;
                 res->accM = (int)info->u16Acc;
@@ -281,18 +281,18 @@ int HAL_LBS_GetResult(HalLbsResult_t *out)
     return 1;
 }
 
-/* Giam sat GNSS: chip gui +CGNSSINFO moi giay (ke ca khi khong co fix), nen
- * im lang lau = chip / driver GNSS ngung: tat roi bat lai GNSS */
+/* GNSS supervision: the chip sends +CGNSSINFO every second (even without a fix), so
+ * prolonged silence = GNSS chip / driver stopped: power GNSS off then on */
 static volatile int      s_gnssNoUrcRestartSec = 60;
 static volatile uint32_t s_gnssLastUrcTick = 0;
 static volatile uint32_t s_gnssTaskAliveTick = 0;
 static int               s_gnssRestartCount = 0;
 
-/** Bat GNSS va cau hinh lai tu dau (dung luc khoi dong va khi khoi phuc) */
+/** Power on GNSS and reconfigure from scratch (used at boot and on recovery) */
 static void GnssPowerOnAndConfigure(void)
 {
-    /* Trinh tu theo A76xx GNSS Application Note: bat nguon 1 lan (bat 2 lan lien
-     * tiep lam hong nap dong), moi lenh cach nhau ~100 ms de chip kip tra loi */
+    /* Sequence per A76xx GNSS Application Note: power on once (powering on twice in a
+     * row corrupts hot start); space commands ~100 ms apart so the chip can reply */
     sAPI_GnssPowerStatusSet(SC_GNSS_POWER_ON);
     sAPI_TaskSleep(100);
     s_gnssStarted = 1;
@@ -302,7 +302,7 @@ static void GnssPowerOnAndConfigure(void)
     sAPI_TaskSleep(20);
     (void)GnssApplyStaticHold();
     sAPI_TaskSleep(20);
-    sAPI_GnssInfoGet(1); /* Bat URC dinh ky 1s (+CGNSSINFO) */
+    sAPI_GnssInfoGet(1); /* Enable 1 s periodic URC (+CGNSSINFO) */
 }
 
 static void GnssRestart(uint32_t silentSec)
@@ -313,11 +313,11 @@ static void GnssRestart(uint32_t silentSec)
     sAPI_GnssInfoGet(0);
     s_gnssStarted = 0;
     sAPI_GnssPowerStatusSet(SC_GNSS_POWER_OFF);
-    sAPI_TaskSleep(400); /* 2 s cho chip tat han */
+    sAPI_TaskSleep(400); /* 2 s for the chip to fully power off */
     GnssPowerOnAndConfigure();
 }
 
-/* Tat / bat GNSS theo yeu cau (ngu tiet kiem ac quy): chi gnss_task goi lenh chip */
+/* Power GNSS off / on on request (battery-saving sleep): only gnss_task issues chip commands */
 static volatile int s_gnssWantOn = 1;
 
 static void GnssPowerOff(void)
@@ -330,7 +330,7 @@ static void GnssPowerOff(void)
 void HAL_GNSS_SetPower(int on)
 {
     s_gnssWantOn = on ? 1 : 0;
-    /* gnss_task co the dang cho 60 s (GNSS tat): gui tin rong cho no bat ngay */
+    /* gnss_task may be waiting 60 s (GNSS off): send an empty message so it powers on immediately */
     if (on && s_gnssUrcMsgQ) {
         SIM_MSG_T msg;
         memset(&msg, 0, sizeof(msg));
@@ -354,7 +354,7 @@ uint32_t HAL_GNSS_GetTaskAliveAgeSec(void)
 {
     uint32_t alive = s_gnssTaskAliveTick;
     uint32_t now = sAPI_GetTicks();
-    if (alive == 0 || now < alive) return 0; /* chua chay / vua cap nhat */
+    if (alive == 0 || now < alive) return 0; /* not started / just updated */
     return (now - alive) / 200u;
 }
 
@@ -370,9 +370,9 @@ static void sTask_GnssUrcListener(void *argv)
     while (1) {
         uint32_t now;
         memset(&msg, 0, sizeof(msg));
-        /* Cho toi da 5 s thay vi cho mai, de con kiem tra GNSS im lang. GNSS tat
-         * (ngu sau) thi 60 s, van duoi GNSS_TASK_HANG_SEC; HAL_GNSS_SetPower(1)
-         * gui tin rong de thuc som. Vua yeu cau bat thi 1 s */
+        /* Wait at most 5 s instead of forever, so GNSS silence can still be checked. GNSS off
+         * (deep sleep) then 60 s, still under GNSS_TASK_HANG_SEC; HAL_GNSS_SetPower(1)
+         * sends an empty message to wake early. Just requested on then 1 s */
         if (sAPI_MsgQRecv(s_gnssUrcMsgQ, &msg,
                           (s_gnssStarted ? 5u : (s_gnssWantOn ? 1u : 60u)) * 200u) == SC_SUCCESS) {
             if (msg.arg3) {
@@ -393,12 +393,12 @@ static void sTask_GnssUrcListener(void *argv)
         s_gnssTaskAliveTick = (now != 0) ? now : 1;
 
         if (!s_gnssWantOn) {
-            /* Doi AGPS tai xong moi tat (AGPS can GNSS dang bat) */
+            /* Wait until AGPS download finishes before powering off (AGPS needs GNSS powered on) */
             if (s_gnssStarted && !s_agpsBusy && !s_agpsRequested) {
                 HAL_LOG_Print("[GNSS] power off (sleep)");
                 GnssPowerOff();
             }
-            s_gnssLastUrcTick = now; /* tat co chu dich: khong tinh la im lang */
+            s_gnssLastUrcTick = now; /* intentional power-off: do not count as silence */
             continue;
         }
         if (!s_gnssStarted) {

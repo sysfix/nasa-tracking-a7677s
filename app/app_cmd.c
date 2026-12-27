@@ -1,16 +1,16 @@
 /**
  * @file app_cmd.c
- * @brief BỘ PHÂN TÍCH VÀ THỰC THI LỆNH (AT / SMS / SERVER COMMAND PARSER)
+ * @brief COMMAND PARSER AND EXECUTOR (AT / SMS / SERVER COMMAND PARSER)
  *
- * File này chịu trách nhiệm:
- * 1. Phân tích các câu lệnh dạng "na,code,param..." (Lệnh cài đặt - SET)
- *    và "sa,code" (Lệnh truy vấn - GET) nhận từ SMS hoặc Server.
- * 2. Phản hồi kết quả thực thi lệnh đóng gói theo chuẩn giao thức !NASA,13,... lên Server
- *    hoặc nhắn tin trả lời qua SMS.
- * 3. Kiểm tra phân quyền bảo mật (Phone 1, Phone 2, Khóa cấu hình).
+ * This file is responsible for:
+ * 1. Parsing commands of the form "na,code,param..." (set commands - SET)
+ *    and "sa,code" (query commands - GET) received from SMS or Server.
+ * 2. Returning command results packed in the !NASA,13,... protocol to the Server
+ *    or as an SMS reply.
+ * 3. Checking authorization (Phone 1, Phone 2, config lock).
  *
- * Lưu ý: File này KHÔNG #include simcom_api.h trực tiếp.
- * Mọi tương tác phần cứng đi qua lớp HAL layer.
+ * Note: This file does NOT #include simcom_api.h directly.
+ * All hardware interaction goes through the HAL layer.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -37,8 +37,8 @@
 char *strtok_r(char *str, const char *delim, char **saveptr);
 
 /**
- * Khởi động FOTA từ phần còn lại của câu lệnh (URL có thể chứa dấu phẩy).
- * @return 1 nếu đã nhận yêu cầu; 0 nếu từ chối (lý do ghi vào resp)
+ * Start FOTA from the remainder of the command (URL may contain commas).
+ * @return 1 if the request was accepted; 0 if rejected (reason written to resp)
  */
 static int StartFota(const char *url, const char *src, const char *fromPhone,
                      char *resp, int respsz)
@@ -53,19 +53,19 @@ static int StartFota(const char *url, const char *src, const char *fromPhone,
     return 0;
 }
 
-/* Mutex bảo vệ luồng phản hồi lệnh */
+/* Mutex protecting the command-reply path */
 static HalMutexRef_t s_cmdReplyMutex = NULL;
 
 /**
- * @brief Trả lời kết quả thực thi lệnh tới kênh nguồn yêu cầu (SMS hoặc Server TCP)
- * @param reply Function pointer gửi phản hồi
- * @param ctx Context gửi tin (ví dụ SĐT người gửi SMS hoặc Socket Server)
- * @param src Nguồn lệnh ("SERVER", "SMS", ...)
- * @param msg Nội dung phản hồi
+ * @brief Reply with command result to the requesting source channel (SMS or Server TCP)
+ * @param reply Function pointer that sends the reply
+ * @param ctx Send context (e.g. SMS sender phone or Server socket)
+ * @param src Command source ("SERVER", "SMS", ...)
+ * @param msg Reply content
  */
 static void Reply(CmdReplyFn reply, void *ctx, const char *src, const char *msg)
 {
-    /* Mảng cục bộ trên stack đảm bảo thread-safety */
+    /* Local stack arrays keep this thread-safe */
     char payload[384];
     char out[420];
     uint32_t cs;
@@ -81,14 +81,14 @@ static void Reply(CmdReplyFn reply, void *ctx, const char *src, const char *msg)
     }
     HAL_OS_MutexLock(s_cmdReplyMutex);
 
-    /* SMS / Local: Gửi nguyên văn trực tiếp cho người dùng */
+    /* SMS / Local: send the text as-is to the user */
     if (!src || strcmp(src, "SERVER") != 0) {
         reply(msg, ctx);
         HAL_OS_MutexUnlock(s_cmdReplyMutex);
         return;
     }
 
-    /* Nếu msg đã được đóng gói sẵn dạng !NASA,...*checksum thì gửi thẳng */
+    /* If msg is already packed as !NASA,...*checksum, send it as-is */
     if (strncmp(msg, "!NASA", 5) == 0 && strchr(msg, '*') != NULL) {
         reply(msg, ctx);
         HAL_OS_MutexUnlock(s_cmdReplyMutex);
@@ -99,7 +99,7 @@ static void Reply(CmdReplyFn reply, void *ctx, const char *src, const char *msg)
     if (strncmp(msg, "!NASA,13,", 9) == 0)
         content = msg + 9;
 
-    /* Loại bỏ tiền tố "sa,X " (nếu có) khi gửi phản hồi lên Server */
+    /* Strip the "sa,X " prefix (if present) when sending the reply to the Server */
     stripped = content;
     if (strncmp(content, "sa,", 3) == 0) {
         const char *p = content + 3;
@@ -116,7 +116,7 @@ static void Reply(CmdReplyFn reply, void *ctx, const char *src, const char *msg)
     BuildDateTimeAutoFallback(dateTime, sizeof(dateTime));
     msgId = NASA_GetNextMessageId();
 
-    /* Đóng gói bản tin phản hồi lệnh Server theo chuẩn: !NASA,13,<msgId>,<dateTime>,<stripped>,*checksum */
+    /* Pack the Server command reply in the standard form: !NASA,13,<msgId>,<dateTime>,<stripped>,*checksum */
     snprintf(payload, sizeof(payload), "!NASA,13,%lu,%s,%s,", (unsigned long)msgId, dateTime, stripped);
     cs = Buffer_GetChecksum((const uint8_t *)payload, (uint32_t)strlen(payload));
     snprintf(out, sizeof(out), "%s*%lu", payload, (unsigned long)cs);
@@ -130,13 +130,13 @@ void CMD_ReplyServer(const char *msg, CmdReplyFn reply, void *ctx)
     Reply(reply, ctx, "SERVER", msg);
 }
 
-/** Từ chối thực thi khi số điện thoại không có quyền hoặc thiết bị đang khóa cấu hình */
+/** Reject execution when the phone has no permission or the device config is locked */
 static void Deny(CmdReplyFn reply, void *ctx, const char *src)
 {
     Reply(reply, ctx, src, "Ban khong co quyen thuc hien chuc nang nay");
 }
 
-/** Trích xuất tham số kế tiếp từ chuỗi câu lệnh phân cách bằng dấu phẩy */
+/** Extract the next parameter from a comma-separated command string */
 static int NextToken(char **save, char *out, int outsz)
 {
     char *t = strtok_r(NULL, ",", save);
@@ -150,12 +150,12 @@ static int NextToken(char **save, char *out, int outsz)
 }
 
 /**
- * @brief HÀM XỬ LÝ CHÍNH - Phân tích và thực thi câu lệnh từ SMS / Server
- * @param body Nội dung câu lệnh nhận được (vd: "na,1,103.27.60.10,9999" hoặc "sa,29")
- * @param src Nguồn nhận lệnh ("SMS" hoặc "SERVER")
- * @param fromPhone Số điện thoại gửi lệnh (nếu nhận qua SMS)
- * @param reply Hàm phản hồi kết quả
- * @param ctx Tham số mở rộng cho hàm reply
+ * @brief MAIN HANDLER - Parse and execute a command from SMS / Server
+ * @param body Received command text (e.g. "na,1,103.27.60.10,9999" or "sa,29")
+ * @param src Command source ("SMS" or "SERVER")
+ * @param fromPhone Phone number that sent the command (if received over SMS)
+ * @param reply Result reply function
+ * @param ctx Extra argument for the reply function
  */
 void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CmdReplyFn reply, void *ctx)
@@ -171,7 +171,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
 
     if (!body || body[0] == '\0') return;
 
-    /* Bỏ qua các bản tin giao thức truyền dữ liệu định kỳ !NASA,... (xử lý ở module NASA) */
+    /* Ignore periodic data-protocol messages !NASA,... (handled in the NASA module) */
     if (strncmp(body, "!NASA", 5) == 0) return;
 
     strncpy(buf, body, sizeof(buf) - 1);
@@ -180,7 +180,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
     tag = strtok_r(buf, ",", &save);
     if (!tag) return;
 
-    /* Hỗ trợ lệnh reset cũ để tương thích (Legacy support) */
+    /* Support the old reset command for compatibility (legacy) */
     if (strcmp(tag, "reset#") == 0 || (strcmp(tag, "reset") == 0)) {
         Reply(reply, ctx, src, "OK");
         HAL_OS_TaskSleep(200);
@@ -188,7 +188,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         return;
     }
 
-    /* Lệnh cập nhật phần mềm FOTA cũ */
+    /* Old FOTA firmware-update command */
     if (strcmp(tag, "update") == 0) {
         if (!CFG_CanChangeProtected(src, fromPhone)) { Deny(reply, ctx, src); return; }
         if (StartFota(save, src, fromPhone, resp, sizeof(resp)))
@@ -197,8 +197,8 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         return;
     }
 
-    /* debug,1 / debug,0: bật / tắt chép log ra cổng COM ảo USB (không lưu,
-     * khởi động lại là tắt); "debug" không tham số thì chỉ báo trạng thái */
+    /* debug,1 / debug,0: enable / disable mirroring logs to the USB virtual COM (not saved,
+     * reboot turns it off); "debug" with no argument only reports status */
     if (strcmp(tag, "debug") == 0) {
         if (NextToken(&save, a, sizeof(a))) {
             if (strcmp(a, "1") == 0 || strcmp(a, "0") == 0) {
@@ -219,13 +219,13 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         return;
     }
 
-    /* Chỉ chấp nhận tiền tố "na" (Cài đặt - SET) hoặc "sa" (Truy vấn - GET) */
+    /* Accept only prefix "na" (set - SET) or "sa" (query - GET) */
     if (strcmp(tag, "na") != 0 && strcmp(tag, "sa") != 0) {
         HAL_LOG("[CMD/%s] ignore unknown tag: %s", src ? src : "?", tag);
         return;
     }
 
-    /* Có lệnh (SMS / Server) thì thức khỏi chế độ ngủ để xử lý và trả lời */
+    /* A command (SMS / Server) wakes from sleep to process and reply */
     NASA_WakeRequest((src && strcmp(src, "SERVER") == 0) ? "server command" :
                      (src && strcmp(src, "COM") == 0)    ? "COM command" : "SMS command");
 
@@ -237,10 +237,10 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
 
     HAL_LOG("[CMD/%s] %s code=%d raw=%s", src ? src : "?", isSet ? "SET" : "GET", code, body);
 
-    /* BAN PHÂN PHỐI MÃ LỆNH (COMMAND CODE DISPATCHER) */
+    /* COMMAND CODE DISPATCHER */
     switch (code) {
 
-    /* --- Mã 1: Cài đặt / Đọc IP & Port Server --- */
+    /* --- Code 1: Set / read Server IP & port --- */
     case 1:
         if (isSet) {
             if (!CFG_CanChangeProtected(src, fromPhone)) { Deny(reply, ctx, src); return; }
@@ -252,7 +252,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         snprintf(resp, sizeof(resp), "sa,1 ip/port: %s / %d", CFG_GetServerHost(), CFG_GetServerPort());
         break;
 
-    /* --- Mã 2: Điều khiển Ngõ ra D_OUT (Rơ-le cắt nhiên liệu/điện) --- */
+    /* --- Code 2: Control D_OUT output (fuel/power cut relay) --- */
     case 2:
     {
         if (isSet) {
@@ -273,7 +273,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         break;
     }
 
-    /* --- Mã 4: Cài đặt / Đọc Chu kỳ phát bản tin (Chạy / Dừng) --- */
+    /* --- Code 4: Set / read report period (moving / stopped) --- */
     case 4:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a)) || !NextToken(&save, b, sizeof(b))) {
@@ -286,7 +286,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CFG_GetPeriodMoving(), CFG_GetPeriodStopped());
         break;
 
-    /* --- Mã 3: Cài đặt / Đọc Chế độ vệ tinh GNSS --- */
+    /* --- Code 3: Set / read GNSS satellite mode --- */
     case 3:
     {
         int applied = 0;
@@ -310,7 +310,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         break;
     }
 
-    /* --- Mã 8: Cài đặt / Đọc Chế độ phát hiện ACC (Dây / Vận tốc) --- */
+    /* --- Code 8: Set / read ACC detection mode (wire / speed) --- */
     case 8:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a))) { Reply(reply, ctx, src, "ERROR"); return; }
@@ -325,7 +325,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 9: Lệnh Reset Khởi động lại Thiết bị --- */
+    /* --- Code 9: Reset / reboot device --- */
     case 9:
         if (isSet) {
             snprintf(resp, sizeof(resp), "reset ok");
@@ -336,7 +336,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 10: Cài đặt / Đọc Ngưỡng Cảnh báo Quá tốc độ (km/h) --- */
+    /* --- Code 10: Set / read overspeed warning threshold (km/h) --- */
     case 10:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a))) { Reply(reply, ctx, src, "ERROR"); return; }
@@ -346,7 +346,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         snprintf(resp, sizeof(resp), "sa,10 nguong van toc: %d km/h", CFG_GetSpeedThresh());
         break;
 
-    /* --- Mã 11: Cài đặt / Đọc Chế độ Im lặng (Silent Mode) --- */
+    /* --- Code 11: Set / read Silent Mode --- */
     case 11:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a))) { Reply(reply, ctx, src, "ERROR"); return; }
@@ -357,7 +357,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CFG_GetSilentMode() ? "bat" : "tat");
         break;
 
-    /* --- Mã 12: Yêu cầu Phát lại Dữ liệu Hành trình Cũ từ Flash Backup --- */
+    /* --- Code 12: Request replay of old trip data from Flash backup --- */
     case 12:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a)) || !NextToken(&save, b, sizeof(b))) {
@@ -368,7 +368,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 14: Đăng nhập / Đăng xuất Lái xe (Driver Login/Logout Toggle) --- */
+    /* --- Code 14: Driver login / logout toggle --- */
     case 14:
         if (isSet) {
             if (CFG_IsDriverLoggedIn()) {
@@ -387,7 +387,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 17 & 18: Cài đặt / Đọc Số điện thoại Chủ xe (Phone 1 & Phone 2) --- */
+    /* --- Codes 17 & 18: Set / read owner phone numbers (Phone 1 & Phone 2) --- */
     case 17:
     case 18:
     {
@@ -402,7 +402,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         break;
     }
 
-    /* --- Mã 25: Cài đặt / Đọc Thông tin Tên Lái xe & Số GPLX --- */
+    /* --- Code 25: Set / read driver name & GPLX (driver license number) --- */
     case 25:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a))) { Reply(reply, ctx, src, "ERROR"); return; }
@@ -427,7 +427,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CFG_IsDriverLoggedIn() ? "login" : "logout");
         break;
 
-    /* --- Mã 26: Cài đặt / Đọc Thời gian xác nhận Dừng/Đỗ xe (giây) --- */
+    /* --- Code 26: Set / read stop/park confirm time (seconds) --- */
     case 26:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a))) { Reply(reply, ctx, src, "ERROR"); return; }
@@ -438,13 +438,13 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CFG_GetParkConfirmSec());
         break;
 
-    /* --- Mã 27: Truy vấn Tọa độ GPS hiện tại (Trả về Google Maps Link) --- */
+    /* --- Code 27: Query current GPS coordinates (returns a Google Maps link) --- */
     case 27:
     {
         GpsSnapshot_t gps = {0};
         GPS_Snapshot(&gps);
-        /* Có fix: #OK. Mất GPS: vị trí cuối (#LAST) hoặc vị trí trạm phát
-         * sóng (#LBS<độ chính xác>m). Chưa từng có vị trí: NO FIX */
+        /* Has fix: #OK. GPS lost: last position (#LAST) or cell-tower position
+         * (#LBS<accuracy>m). Never had a position: NO FIX */
         if (gps.source != GPS_SRC_NONE) {
             char tag[24];
             int latD = (int)gps.lat;
@@ -465,7 +465,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         break;
     }
 
-    /* --- Mã 29: Truy vấn Thông tin Thiết bị tổng hợp (IMEI, ICCID, CSQ, Vệ tinh, Server, ACC) --- */
+    /* --- Code 29: Query combined device info (IMEI, ICCID, CSQ, satellites, Server, ACC) --- */
     case 29:
         {
             char imei[32] = {0};
@@ -485,11 +485,11 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
             HAL_NET_GetCsq(&csq);
             GPS_Snapshot(&gps);
             acc = HAL_GPIO_Read(GPIO_ACC_IN);
-            acc = (acc < 0) ? -1 : (acc == 0) ? 1 : 0; /* -1 = đọc chân ACC lỗi */
+            acc = (acc < 0) ? -1 : (acc == 0) ? 1 : 0; /* -1 = ACC pin read failed */
             conn_str = (Network_IsConnected() && NASA_IsSessionActive()) ? "da ket noi" : "chua ket noi";
 
-            /* FL: flash rời nhận được (1/0); BK: nơi lưu backup (F = flash, E = EFS)
-             * + số ô đang chờ phát bù; ERR: số lần ghi flash lỗi từ lúc khởi động */
+            /* FL: external flash detected (1/0); BK: backup storage (F = flash, E = EFS)
+             * + number of slots waiting to replay; ERR: flash write failures since boot */
             Backup_GetStatus(&bakFlash, &bakCount, &bakErr);
             snprintf(resp, sizeof(resp),
                      NASA_DEVICE_NAME " %s %s GSM: %u GPS: %d %s %d %s %d FL:%d BK:%c%d ERR:%lu SIM:%d",
@@ -501,7 +501,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 32: Cài đặt / Đọc Lịch Tự động Reset Thiết bị (Số ngày, Giờ reset) --- */
+    /* --- Code 32: Set / read scheduled device reset (day count, reset hour) --- */
     case 32:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a)) || !NextToken(&save, b, sizeof(b))) {
@@ -514,7 +514,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CFG_Get()->resetEveryDays, CFG_Get()->resetAtHour);
         break;
 
-    /* --- Mã 33: Lệnh Nâng cấp Phần mềm Từ xa (FOTA qua URL) --- */
+    /* --- Code 33: Remote firmware upgrade (FOTA via URL) --- */
     case 33:
         if (isSet) {
             if (!CFG_CanChangeProtected(src, fromPhone)) { Deny(reply, ctx, src); return; }
@@ -526,7 +526,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 34: Xóa Bộ nhớ Đệm Hành trình Backup trong Flash --- */
+    /* --- Code 34: Clear trip backup buffer in Flash --- */
     case 34:
         if (isSet) {
             NASA_ClearBackup();
@@ -534,7 +534,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 35: Xóa Toàn bộ Dữ liệu Cấu hình & Bộ nhớ Đệm Flash --- */
+    /* --- Code 35: Clear all config data & Flash backup --- */
     case 35:
         if (isSet) {
             NASA_ClearAllData();
@@ -542,7 +542,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 37: Lệnh Chuyển tiếp SMS (Dùng để kiểm tra SĐT SIM / nạp tiền) --- */
+    /* --- Code 37: SMS forward command (used to check SIM phone number / top-up) --- */
     case 37:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a)) || !NextToken(&save, b, sizeof(b))) {
@@ -553,7 +553,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 40: Lệnh Khóa / Mở khóa Cấu hình Bảo vệ Thiết bị --- */
+    /* --- Code 40: Lock / unlock protected device configuration --- */
     case 40:
         if (isSet) {
             if (!NextToken(&save, a, sizeof(a))) { Reply(reply, ctx, src, "ERROR"); return; }
@@ -570,7 +570,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
                  CFG_IsLocked() ? "da khoa cau hinh" : "da mo khoa cau hinh");
         break;
 
-    /* --- Mã 41: Khôi phục Cài đặt Mặc định Ban đầu (Factory Reset) --- */
+    /* --- Code 41: Restore original factory defaults --- */
     case 41:
         if (isSet) {
             if (CFG_IsLocked()) {
@@ -584,9 +584,9 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 42: Ngủ sâu tiết kiệm ắc quy: na,42,<0|1>[,<chờ phút>[,<thức định kỳ phút>]]
-     *     thức hẳn khi ACC bật / rung; thức định kỳ gửi 1 bản tin vị trí rồi ngủ lại,
-     *     0 = tắt thức định kỳ (mặc định 360 phút = 6 giờ, 5..1440 phút) --- */
+    /* --- Code 42: Deep sleep to save battery: na,42,<0|1>[,<wait minutes>[,<periodic wake minutes>]]
+     *     full wake on ACC on / vibration; periodic wake sends 1 position message then sleeps again,
+     *     0 = disable periodic wake (default 360 minutes = 6 hours, 5..1440 minutes) --- */
     case 42:
         if (isSet) {
             int delayMin = -1, wakeMin = -1;
@@ -612,10 +612,10 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         }
         break;
 
-    /* --- Mã 43: Cảm biến gia tốc LIS3DSH:
-     *     sa,43                                              cấu hình thức khi rung / nghiêng + sức khỏe cảm biến
-     *     na,43,<0|1>[,<+mg>[,<số ngắt>[,<cửa sổ giây>]]]   tắt / bật thức khi rung, độ nhạy (lưu cấu hình)
-     *     na,43,off | na,43,on                               tắt hẳn / bật lại cảm biến (lưu cấu hình) --- */
+    /* --- Code 43: LIS3DSH accelerometer:
+     *     sa,43                                              vibration / tilt wake config + sensor health
+     *     na,43,<0|1>[,<+mg>[,<interrupt count>[,<window seconds>]]]   disable / enable vibration wake, sensitivity (saved)
+     *     na,43,off | na,43,on                               fully disable / re-enable the sensor (saved) --- */
     case 43:
     {
         int thrMg = 0, present;
@@ -624,7 +624,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         if (isSet) {
             char *p;
             if (!NextToken(&save, a, sizeof(a)) || !a[0]) { Reply(reply, ctx, src, "ERROR"); return; }
-            /* Chữ thường, cắt khoảng trắng / CR LF / '#' cuối (SMS) để so khớp từ khóa */
+            /* Lowercase, strip trailing whitespace / CR LF / '#' (SMS) to match keywords */
             for (p = a; *p; p++) {
                 if (*p <= ' ' || *p == '#') { *p = '\0'; break; }
                 if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
@@ -650,11 +650,11 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         {
             char st[260];
             int mode = LIS3DSH_MotionLastMode();
-            /* 3truc = +-nguong tren ca 3 truc (SM2); abs = chi truc mang trong luc (SM1, du phong) */
+            /* 3truc = +-threshold on all 3 axes (SM2); abs = gravity axis only (SM1, fallback) */
             const char *modeStr = (mode == LIS3DSH_MOTION_DELTA) ? "3truc" :
                                   (mode == LIS3DSH_MOTION_ABS) ? "abs" : "-";
 
-            /* Vừa na,43,on: nasa_reporter khởi tạo lại ở vòng kế tiếp */
+            /* Just na,43,on: nasa_reporter re-inits on the next loop */
             if (justOn) snprintf(st, sizeof(st), "dang bat lai");
             else (void)NASA_AccelStatus(st, sizeof(st));
             snprintf(resp, sizeof(resp),
@@ -666,7 +666,7 @@ void CMD_Execute(const char *body, const char *src, const char *fromPhone,
         break;
     }
 
-    /* --- Mã lệnh không hợp lệ --- */
+    /* --- Invalid command code --- */
     default:
         snprintf(resp, sizeof(resp), "ERROR ma lenh khong ho tro");
         break;

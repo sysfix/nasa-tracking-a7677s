@@ -1,15 +1,15 @@
 /**
  * @file    port_log.c
- * @brief   HAL_LOG, HAL_USBCOM: log qua sAPI_Debug + chep ra cong COM ao USB -- SIMCom A7677S OpenSDK
+ * @brief   HAL_LOG, HAL_USBCOM: log via sAPI_Debug + mirror to the USB virtual COM port -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"
 
 /* ========================== HAL_LOG ======================================= */
 
-static void UsbLogPush(const char *line); /* HAL_USBCOM, cuoi file */
+static void UsbLogPush(const char *line); /* HAL_USBCOM, end of file */
 
 void HAL_LOG_Print(const char *fmt, ...)
 {
@@ -19,7 +19,7 @@ void HAL_LOG_Print(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     sAPI_Debug("%s", buf);
-    UsbLogPush(buf); /* debug,1: chep them ra cong USB COM */
+    UsbLogPush(buf); /* debug,1: also mirror to the USB COM port */
 }
 
 /* ========================== HAL_USBCOM ==================================== */
@@ -28,14 +28,14 @@ void HAL_LOG_Print(const char *fmt, ...)
 #define USBCOM_FLAG_RX     0x01u
 
 static uint8_t           s_usbRxBuf[USBCOM_RX_BUF_SIZE];
-static volatile uint32_t s_usbRxHead; /* callback ghi */
-static volatile uint32_t s_usbRxTail; /* task doc */
+static volatile uint32_t s_usbRxHead; /* callback writes */
+static volatile uint32_t s_usbRxTail; /* task reads */
 static sFlagRef          s_usbRxFlag = NULL;
 static sMutexRef         s_usbTxMutex = NULL;
 
-/* Callback cua SDK: doc DUNG len byte nhu demo cus_usb_vcom.c (khong goi
- * sAPI_UsbVcomRead them khi da het du lieu), chep vao vong dem, bao task.
- * Day vong dem thi bo phan du (van phai doc de driver khong giu lai). */
+/* SDK callback: read EXACTLY len bytes like demo cus_usb_vcom.c (do not call
+ * sAPI_UsbVcomRead again once data is exhausted), copy into the ring buffer, notify the task.
+ * If the ring is full, drop the overflow (must still read so the driver does not hold it). */
 static volatile uint32_t s_usbRxCbCount;
 static volatile int      s_usbRxCbLastLen;
 static volatile int      s_usbRxCbLastRead;
@@ -94,7 +94,7 @@ int HAL_USBCOM_Read(uint8_t *buf, uint32_t len, uint32_t timeoutTicks)
         UINT32 tout;
         if (timeoutTicks == HAL_OS_NO_WAIT) return 0;
         tout = (timeoutTicks == HAL_OS_WAIT_FOREVER) ? SC_SUSPEND : timeoutTicks;
-        /* Co flag con set tu lan truoc thi tra ve ngay, vong lap ngoai doc lai */
+        /* If the flag is still set from last time, return immediately; the outer loop reads again */
         if (sAPI_FlagWait(s_usbRxFlag, USBCOM_FLAG_RX, SC_FLAG_OR_CLEAR, &flags, tout) != SC_SUCCESS)
             return 0;
     }
@@ -133,11 +133,11 @@ int HAL_USBCOM_Write(const uint8_t *data, uint32_t len)
     return (rc == USB_TX_SUCCEED) ? 0 : -1;
 }
 
-/* ---- Log ra USB COM (lenh debug,1) ----
- * HAL_LOG_Print chi chep dong log vao vong dem (co mutex, chi goi tu task;
- * cac ham ngat khong log). Task usb_log rut vong dem va ghi ra cong USB, nen
- * neu sAPI_UsbVcomWrite bi chan (PC chua mo cong) thi chi task nay doi, cac
- * task khac khong bi ket. Day vong dem thi bo dong moi va dem so dong mat. */
+/* ---- Log to USB COM (debug,1 command) ----
+ * HAL_LOG_Print only copies the log line into the ring buffer (mutex-protected, called only from tasks;
+ * interrupt handlers do not log). The usb_log task drains the ring and writes to the USB port, so
+ * if sAPI_UsbVcomWrite blocks (PC has not opened the port) only this task waits; other
+ * tasks are not stuck. If the ring is full, drop the new line and count dropped lines. */
 
 #define USBLOG_BUF_SIZE  4096u
 #define USBLOG_FLAG_DATA 0x01u
@@ -198,11 +198,11 @@ static void UsbLogTask(void *arg)
             sAPI_MutexUnLock(s_usbLogMutex);
 
             if (n == 0) break;
-            /* Rut USB / tat debug giua chung: bo du lieu, khong ghi */
+            /* USB unplugged / debug disabled mid-way: drop data, do not write */
             if (!s_usbLogOn || !HAL_OS_UsbConnected()) continue;
             if (dropped) {
                 char msg[48];
-                int m = snprintf(msg, sizeof(msg), "[USBLOG] mat %lu dong\r\n", (unsigned long)dropped);
+                int m = snprintf(msg, sizeof(msg), "[USBLOG] lost %lu lines\r\n", (unsigned long)dropped);
                 if (m > 0) HAL_USBCOM_Write((const uint8_t *)msg, (uint32_t)m);
             }
             HAL_USBCOM_Write(chunk, n);

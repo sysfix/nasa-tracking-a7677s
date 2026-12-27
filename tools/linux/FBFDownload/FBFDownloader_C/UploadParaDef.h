@@ -13,7 +13,7 @@ typedef struct _UPLOAD_DATA_PARAMS
 	BYTE IncludeSpareAreas; // indicate this upload include spare areas or not
 	BYTE ResetUE;
 	BYTE ResetTimeDelay;
-	BYTE Reserved2; // 用来存放DataSize的高32位，支持一次性upload大于4GB的内容
+	BYTE Reserved2; // Stores the high 32 bits of DataSize, supporting a single upload larger than 4GB
 	
 } UPLOAD_DATA_PARAMS; 
 static void NEW_UPLOAD_DATA_PARAMS(UPLOAD_DATA_PARAMS *me){me->Reserved2 = 0;}

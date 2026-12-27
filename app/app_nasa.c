@@ -2,8 +2,8 @@
  * @file app_nasa.c
  * @brief NASA Tracking application logic
  *
- * Luu y: File nay KHONG #include simcom_api.h / simcom_common.h truc tiep.
- * Moi tuong tac phan cung di qua HAL layer.
+ * Note: This file does NOT #include simcom_api.h / simcom_common.h directly.
+ * All hardware interaction goes through the HAL layer.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -43,7 +43,7 @@ typedef enum {
 
 static NasaState_t s_nasaState = STATE_INIT;
 static uint32_t s_messageIdNum = 1;
-static int s_accRaw = -1;         /* 1 = ACC ON, 0 = OFF, -1 = chưa đọc được chân (đã quy đổi active-low ở GPIO task) */
+static int s_accRaw = -1;         /* 1 = ACC ON, 0 = OFF, -1 = pin not read yet (already converted to active-low in the GPIO task) */
 static int s_loginAcked = 0;
 static char s_resetReason[16] = "R-0.0";
 static char s_loginCode[16] = "0";
@@ -53,11 +53,11 @@ static char s_serverLastPacket[40] = {0};
 static uint32_t s_lastWatchdogFeedTick = 0;
 static uint32_t s_disconnStartTick = 0;
 
-/* ICCID mới do task SIM báo; task NASA áp dụng ở đầu NASA_RunStep */
+/* New ICCID reported by the SIM task; the NASA task applies it at the start of NASA_RunStep */
 static char         s_pendingIccid[32] = {0};
 static volatile int s_simChanged = 0;
 
-/* Bộ Quy tắc đỗ xe & LXLT */
+/* Park rules and LXLT (continuous driving time) rules */
 static ParkState_t s_parkState;
 static LxltState_t s_lxltState;
 
@@ -68,68 +68,68 @@ static volatile int s_immediateMsgType = 2; /* 2 or 7 */
 static volatile int s_requestReplayAll = 0;
 static double      s_prevSentHeadingDeg = -1.0;
 
-/* Ngủ sâu tiết kiệm ắc quy (SleepPoll / SleepDeepStep). PWR_SLEEP: Server ngắt,
- * sóng tắt, GNSS tắt, các task dừng; nasa_reporter chỉ còn đọc ACC + cảm biến
- * gia tốc mỗi SLEEP_POLL_SEC giây. */
+/* Deep sleep to save the battery (SleepPoll / SleepDeepStep). PWR_SLEEP: Server disconnected,
+ * radio off, GNSS off, tasks stopped; nasa_reporter only reads ACC + the accelerometer
+ * every SLEEP_POLL_SEC seconds. */
 typedef enum { PWR_AWAKE = 0, PWR_SLEEP } PwrState_t;
 
 static volatile PwrState_t s_pwrState = PWR_AWAKE;
-static volatile int s_wakeReq = 0;            /* đặt từ task khác / ngắt GPIO */
+static volatile int s_wakeReq = 0;            /* set from another task / GPIO interrupt */
 static const char *volatile s_wakeReqReason = "";
-static int      s_accWireSeenOn = 0;          /* dây ACC đã từng báo ON từ lúc khởi động */
-static uint32_t s_idleStartTick = 0;          /* ACC tắt + đứng yên từ lúc này, 0 = chưa */
-static uint32_t s_holdStartTick = 0;          /* thức vì sự kiện từ lúc này, 0 = không giữ */
+static int      s_accWireSeenOn = 0;          /* ACC wire has reported ON at least once since boot */
+static uint32_t s_idleStartTick = 0;          /* ACC off + stationary since this tick, 0 = not yet */
+static uint32_t s_holdStartTick = 0;          /* awake because of an event since this tick, 0 = not holding */
 static uint32_t s_sleepStartTick = 0;
-/* Thức định kỳ lúc ngủ (CFG_GetSleepWakeSec): gửi 1 bản tin rồi ngủ lại */
-static int      s_periodicWake = 0;           /* đang thức định kỳ */
-static int      s_periodicSent = 0;           /* đã gửi được bản tin vị trí trong lần thức này */
-static uint32_t s_periodicTick = 0;           /* lúc bắt đầu thức định kỳ */
+/* Periodic wake while asleep (CFG_GetSleepWakeSec): send 1 message then sleep again */
+static int      s_periodicWake = 0;           /* currently in a periodic wake */
+static int      s_periodicSent = 0;           /* position message already sent during this wake */
+static uint32_t s_periodicTick = 0;           /* tick when the periodic wake started */
 static int      s_battLow = 0;
 static int      s_battLowCnt = 0;
 static uint32_t s_battCheckTick = 0;
-/* Rung / chuyển động lúc ngủ (LIS3DSH SM1 -> INT1) */
-static int      s_motionWakeOk = 0;           /* cảm biến + chân INT1 dùng được */
-static volatile int s_motionIrq = 0;          /* đặt từ ngắt INT1 */
-static volatile int s_accIrq = 0;             /* đặt từ ngắt chân ACC, SleepPoll kiểm lại mức chân */
-static uint32_t s_sleepStatusTick = 0;        /* lần log trạng thái ngủ trước */
-static int      s_motionCount = 0;            /* số lần ngắt trong cửa sổ hiện tại */
-static uint32_t s_motionWinTick = 0;          /* đầu cửa sổ đếm, 0 = chưa có ngắt */
-static int      s_motionThrMg = 0;            /* ngưỡng lần nạp gần nhất (mg), 0 = chưa nạp */
-static int      s_motionArmed = 0;            /* SleepEnter nạp cảm biến rung thành công (MotionPoll chỉ tin INT1 khi này) */
-/* Nghiêng lúc ngủ (TiltPoll): véc-tơ trọng lực lúc vào ngủ */
+/* Shake / motion while asleep (LIS3DSH SM1 -> INT1) */
+static int      s_motionWakeOk = 0;           /* sensor + INT1 pin usable */
+static volatile int s_motionIrq = 0;          /* set from the INT1 interrupt */
+static volatile int s_accIrq = 0;             /* set from the ACC pin interrupt; SleepPoll re-checks the pin level */
+static uint32_t s_sleepStatusTick = 0;        /* previous sleep-status log tick */
+static int      s_motionCount = 0;            /* interrupt count in the current window */
+static uint32_t s_motionWinTick = 0;          /* start of the count window, 0 = no interrupt yet */
+static int      s_motionThrMg = 0;            /* threshold of the last load (mg), 0 = not loaded */
+static int      s_motionArmed = 0;            /* SleepEnter loaded the shake sensor successfully (MotionPoll trusts INT1 only then) */
+/* Tilt while asleep (TiltPoll): gravity vector at sleep entry */
 static int32_t  s_tiltRef[3];
 static int      s_tiltRefOk = 0;
-static int      s_tiltLastDeg10 = -1;         /* góc lệch lần đọc gần nhất x10, -1 = chưa đọc */
-static int      s_sleepAccelFailCnt = 0;      /* lúc ngủ: lỗi I2C liên tiếp khi đọc cảm biến */
+static int      s_tiltLastDeg10 = -1;         /* last tilt angle x10, -1 = not read yet */
+static int      s_sleepAccelFailCnt = 0;      /* while asleep: consecutive I2C errors reading the sensor */
 static int  AccelUsable(void);
 static void AccelSleepFail(const char *what);
-/* Xe di chuyển khi tắt ACC (NoAccMovePoll) */
+/* Vehicle moving with ACC off (NoAccMovePoll) */
 static int      s_naActive = 0;
-static uint32_t s_naSpeedTick = 0;            /* vận tốc > ngưỡng liên tục từ lúc này, 0 = không */
-static uint32_t s_naStopTick = 0;             /* đang cảnh báo: đứng yên từ lúc này, 0 = không */
-static int      s_naRefOk = 0;                /* có chỗ đỗ để đo quãng dời */
-static int      s_naRefFresh = 0;             /* chỗ đỗ lấy từ fix GNSS thật (không phải vị trí cũ) */
+static uint32_t s_naSpeedTick = 0;            /* speed > threshold continuously since this tick, 0 = not */
+static uint32_t s_naStopTick = 0;             /* warning active: stationary since this tick, 0 = not */
+static int      s_naRefOk = 0;                /* park location available to measure displacement */
+static int      s_naRefFresh = 0;             /* park location taken from a real GNSS fix (not an old position) */
 static double   s_naRefLat = 0.0, s_naRefLon = 0.0;
-static uint32_t s_naSmsTick = 0;              /* lần SMS cảnh báo trước, 0 = chưa */
-/* Vào cua theo gia tốc ngang (LIS3DSH, TurnPoll): 0 = không, 1 = cua, 2 = cua gấp */
+static uint32_t s_naSmsTick = 0;              /* previous warning SMS tick, 0 = none yet */
+/* Turn from lateral acceleration (LIS3DSH, TurnPoll): 0 = none, 1 = turn, 2 = sharp turn */
 static int      s_turnLevel = 0;
-static int      s_turnPending = 0;            /* số giây liên tiếp mức mới khác mức hiện tại */
-static int      s_turnLatMg = 0;              /* gia tốc ngang ước lượng lần đo gần nhất */
-static float    s_gravEst[3];                 /* véc-tơ trọng lực ước lượng (mg) */
+static int      s_turnPending = 0;            /* consecutive seconds the new level differs from the current level */
+static int      s_turnLatMg = 0;              /* estimated lateral acceleration from the last measurement */
+static float    s_gravEst[3];                 /* estimated gravity vector (mg) */
 static int      s_gravOk = 0;
-static double   s_turnPrevSpeed = -1.0;       /* vận tốc GPS lần fix trước, để tính gia tốc dọc */
+static double   s_turnPrevSpeed = -1.0;       /* GPS speed of the previous fix, used to compute longitudinal acceleration */
 static uint32_t s_turnPrevFixTick = 0;
 static int      s_turnLongMg = 0;
 
 static int NetworkSendFrame(const char *frame);
 
-static volatile int s_voltSaturated = 0; /* lần đo cuối chạm trần ADC */
-static volatile int s_voltReadFail  = 0; /* lần đo cuối mọi mẫu đều 0 mV */
+static volatile int s_voltSaturated = 0; /* last measurement hit the ADC ceiling */
+static volatile int s_voltReadFail  = 0; /* last measurement: every sample was 0 mV */
 
 /**
- * @brief Điện áp nguồn (V) = trung bình VOLT_ADC_SAMPLES mẫu kênh VOLT_ADC_CHANNEL x VOLT_DIVIDER_RATIO.
- * Bỏ mẫu 0 mV (đọc lỗi); mọi mẫu lỗi thì trả VOLT_FALLBACK_VOLT. Chạm trần ADC
- * thì giá trị chỉ là mức tối thiểu (NASA_IsVoltageSaturated() = 1).
+ * @brief Supply voltage (V) = average of VOLT_ADC_SAMPLES samples on VOLT_ADC_CHANNEL x VOLT_DIVIDER_RATIO.
+ * Drop 0 mV samples (read error); if every sample fails, return VOLT_FALLBACK_VOLT. If the ADC
+ * is saturated the value is only a minimum (NASA_IsVoltageSaturated() = 1).
  */
 float NASA_GetVoltage(void)
 {
@@ -147,7 +147,7 @@ float NASA_GetVoltage(void)
     }
     if (n == 0) {
         if (!s_voltReadFail) {
-            HAL_LOG("[VOLT] ADC%d read 0 mV x%d -> dung %.1fV", VOLT_ADC_CHANNEL,
+            HAL_LOG("[VOLT] ADC%d read 0 mV x%d -> use %.1fV", VOLT_ADC_CHANNEL,
                     VOLT_ADC_SAMPLES, (double)VOLT_FALLBACK_VOLT);
         }
         s_voltReadFail = 1;
@@ -171,9 +171,9 @@ int NASA_IsVoltageSaturated(void)
     return s_voltSaturated;
 }
 
-/** Điện áp dạng chữ cho tin nhắn, kèm mV thô của cả ADC1 / ADC2 để biết chân
- *  nào nối ADC_VIN: "12.1V(ch1 adc1=399 adc2=12mV)", ">=" khi bão hòa, "?V" khi đọc lỗi.
- *  Hiệu chỉnh: hệ số chia = V đo bằng đồng hồ tại VIN / (mV / 1000) */
+/** Voltage as text for messages, with raw mV of both ADC1 / ADC2 so it is clear which pin
+ *  is wired to ADC_VIN: "12.1V(ch1 adc1=399 adc2=12mV)", ">=" when saturated, "?V" on read error.
+ *  Calibration: divider ratio = voltage measured with a meter at VIN / (mV / 1000) */
 void NASA_FormatVoltage(char *buf, int len)
 {
     float v = NASA_GetVoltage();
@@ -194,12 +194,12 @@ static int IsAccOn(void)
 {
     int mode = CFG_GetAccMode();
     int bySpeed = GPS_IsMoving();
-    int byWire = (s_accRaw > 0) ? 1 : 0; /* s_accRaw đã là trạng thái logic ON/OFF */
+    int byWire = (s_accRaw > 0) ? 1 : 0; /* s_accRaw is already the logical ON/OFF state */
 
     if (mode == 0) return bySpeed;
-    if (s_accRaw < 0) return bySpeed; /* chưa đọc được chân ACC: theo vận tốc */
+    if (s_accRaw < 0) return bySpeed; /* ACC pin not read yet: use speed */
     if (mode == 2) return (byWire || bySpeed) ? 1 : 0;
-    return byWire; /* mode 1: chỉ theo dây ACC */
+    return byWire; /* mode 1: ACC wire only */
 }
 
 static uint32_t BuildDeviceStatus(const GpsSnapshot_t *gps, float voltage)
@@ -215,7 +215,7 @@ static uint32_t BuildDeviceStatus(const GpsSnapshot_t *gps, float voltage)
     return st;
 }
 
-/* Checksum theo firmware cũ: payload*checksum\r (login dùng \r\n) */
+/* Checksum as in the old firmware: payload*checksum\r (login uses \r\n) */
 static void AppendChecksumAndEnd(char *out, size_t size, const char *payload, int loginStyle)
 {
     uint32_t checksum = Buffer_GetChecksum((const uint8_t *)payload, (uint32_t)strlen(payload));
@@ -242,11 +242,11 @@ static void BuildTrackPayload(char *payload, size_t size, int msgCode,
                               const GpsSnapshot_t *gps, uint8_t csq,
                               uint32_t status, float voltage)
 {
-    /* Km tích lũy trong ngày là biến 2 byte (uint16_t), mỗi đơn vị tương ứng 10 mét (0.01 km) */
+    /* Daily accumulated km is a 2-byte variable (uint16_t); each unit is 10 meters (0.01 km) */
     uint32_t odom10mCalc = (uint32_t)(gps->totalKm * 100.0 + 0.5);
     uint16_t totalKm10m = (odom10mCalc > 65535) ? 65535 : (uint16_t)odom10mCalc;
 
-    /* Nhiên liệu RS232 / xung / nhiệt độ: không lắp → 0 */
+    /* Fuel RS232 / pulse / temperature: not fitted → 0 */
     (void)snprintf(payload, size,
                    "!NASA,%d,%s,%s,%.6f,%.6f,%.0f,%lu,%u,%d,%u,%.0f,%.1f,0,0,0,",
                    msgCode, msgId, dateTime,
@@ -256,9 +256,9 @@ static void BuildTrackPayload(char *payload, size_t size, int msgCode,
 }
 
 /**
- * Gửi bản tin sự kiện (5 / 6). Chưa có phiên với Server hoặc gửi lỗi thì bỏ:
- * bản tin 5 / 6 hiện không lưu vào bộ đệm điểm mù (chỉ lưu vị trí).
- * Muốn lưu lại thì gọi Backup_PushText(frame) ở nhánh bỏ.
+ * Send an event message (5 / 6). If there is no Server session or the send fails, drop it:
+ * messages 5 / 6 are currently not stored in the blind-spot buffer (positions only).
+ * To store them again, call Backup_PushText(frame) on the drop branch.
  */
 static void SendOrStoreEventFrame(const char *frame)
 {
@@ -309,20 +309,20 @@ static void NASA_WorkUpdate(const char *dateTime, double lat, double lon, double
     }
 }
 
-/* Lý do tự reset lưu ra NASA_RST_FILE (NASA_SaveResetCause) */
+/* Self-reset reason saved to NASA_RST_FILE (NASA_SaveResetCause) */
 #define RST_FILE_MAGIC 0x52535431u /* "RST1" */
 typedef struct {
     uint32_t magic;
     uint32_t cause;      /* RST_CAUSE_* */
-    uint32_t uptimeSec;  /* thời gian chạy từ lúc bật tới lúc reset */
-    uint32_t nasaState;  /* NasaState_t lúc reset */
-    uint32_t sleeping;   /* 1 = đang ngủ sâu */
-    uint32_t checksum;   /* Buffer_GetChecksum các trường phía trên */
+    uint32_t uptimeSec;  /* uptime from power-on until reset */
+    uint32_t nasaState;  /* NasaState_t at reset */
+    uint32_t sleeping;   /* 1 = in deep sleep */
+    uint32_t checksum;   /* Buffer_GetChecksum of the fields above */
 } RstFile_t;
 
 /**
- * @brief Ghi lý do sắp reset ra file (ghi đè), để lần khởi động sau báo lên
- *        Server. Gọi được từ mọi task; không khóa (đường reset, chỉ ghi 1 lần).
+ * @brief Write the upcoming reset reason to a file (overwrite), so the next boot can report it
+ *        to the Server. Callable from any task; no lock (reset path, written only once).
  */
 void NASA_SaveResetCause(int cause)
 {
@@ -342,17 +342,17 @@ void NASA_SaveResetCause(int cause)
     HAL_FS_Close(fp);
 }
 
-/** Ghi lý do rồi reset phần mềm. Mọi chỗ tự reset đi qua hàm này. */
+/** Write the reason then software-reset. Every self-reset goes through this function. */
 void NASA_SysReset(int cause)
 {
     HAL_LOG("[RESET] cause=%d uptime=%lus state=%d -> SysReset", cause,
             (unsigned long)(GetTickNow() / (uint32_t)HAL_TICKS_PER_SEC), (int)s_nasaState);
     NASA_SaveResetCause(cause);
-    HAL_OS_TaskSleep(HAL_TICKS_PER_SEC / 2); /* cho log UART ra hết */
+    HAL_OS_TaskSleep(HAL_TICKS_PER_SEC / 2); /* let UART logs drain */
     HAL_OS_SysReset();
 }
 
-/** Đọc và xóa lý do tự reset lần trước. @return RST_CAUSE_*, 0 = không có */
+/** Read and clear the previous self-reset reason. @return RST_CAUSE_*, 0 = none */
 static int TakeResetCause(void)
 {
     RstFile_t rec;
@@ -377,7 +377,7 @@ static int TakeResetCause(void)
     return (int)rec.cause;
 }
 
-// Xử lý phát hiện lý do Reset
+// Detect reset reason
 static void DetectResetReason(void)
 {
     HalPowerUpReason_t r = HAL_OS_GetPowerUpReason();
@@ -395,12 +395,12 @@ static void DetectResetReason(void)
     }
     if (upRaw < 0 || upRaw > 9) upRaw = 0;
     if (downRaw < 0 || downRaw > 9) downRaw = 0;
-    /* Giữ phần chính như cũ (Server đã hiểu R-2 / R-3 / R-0). Phần sau dấu chấm
-     * = mã bật PMIC x 10 + mã tắt lần trước (HAL_OS_GetPowerUpRaw / DownRaw),
-     * để phân biệt từ log Server: R-2.15 = chân reset + watchdog PMIC,
-     * R-2.24 = cấp nguồn lại sau sụt áp VSYS, R-2.10 / R-2.20 = không rõ */
+    /* Keep the major part as before (the Server already understands R-2 / R-3 / R-0). The part after the dot
+     * = PMIC power-up code x 10 + previous power-down code (HAL_OS_GetPowerUpRaw / DownRaw),
+     * so Server logs can distinguish: R-2.15 = reset pin + PMIC watchdog,
+     * R-2.24 = power re-applied after VSYS undervoltage, R-2.10 / R-2.20 = unknown */
     if (cause != 0) {
-        /* Firmware tự reset và đã ghi lý do: R-3.65 = watchdog phần mềm, ... (RST_CAUSE_*) */
+        /* Firmware reset itself and wrote the reason: R-3.65 = software watchdog, ... (RST_CAUSE_*) */
         (void)snprintf(s_resetReason, sizeof(s_resetReason), "R-%d.%d", major, cause);
     } else {
         (void)snprintf(s_resetReason, sizeof(s_resetReason), "R-%d.%d%d", major, upRaw, downRaw);
@@ -409,19 +409,19 @@ static void DetectResetReason(void)
             s_resetReason, upRaw, downRaw, cause);
 }
 
-// Xử lý Tạo mã đăng nhập
+// Create login code
 static void MakeLoginCode(void)
 {
     uint32_t t = GetTickNow();
     (void)snprintf(s_loginCode, sizeof(s_loginCode), "%06lu", (unsigned long)(t % 1000000u));
 }
 /**
- * Reset bộ đếm trong ngày (km ngày, số lần dừng đỗ, thời gian lái trong ngày,
- * số thứ tự bản tin) khi RTC sang ngày mới.
- * cfg->lastMday lưu ngày dạng YYYYMMDD; cấu hình cũ chỉ có ngày (1..31) thì so
- * theo ngày rồi chuyển sang dạng mới (trước đây chỉ so ngày nên tắt máy đúng
- * 1 tháng thì không reset). RTC lùi ngày (sửa giờ) thì chỉ ghi nhận, không reset.
- * Phiên lái đang chạy qua 0 giờ giữ nguyên quãng đường đã chạy (bản tin 5).
+ * Reset daily counters (daily km, park count, daily driving time,
+ * message sequence number) when the RTC rolls to a new day.
+ * cfg->lastMday stores the date as YYYYMMDD; old configuration that only has day-of-month (1..31)
+ * is compared by day then converted to the new form (previously only the day was compared, so powering
+ * off for exactly 1 month did not reset). If the RTC date goes backward (clock correction), record it and do not reset.
+ * A driving session that crosses midnight keeps the distance already driven (message 5).
  */
 static void ResetDailyCountersIfNeeded(const HalDateTime_t *rtc)
 {
@@ -435,7 +435,7 @@ static void ResetDailyCountersIfNeeded(const HalDateTime_t *rtc)
     saved = cfg->lastMday;
     if (saved == today) return;
     if (saved == 0 || (saved <= 31 && saved == (int)rtc->tm_mday)) {
-        cfg->lastMday = today; /* lần đầu / chuyển từ dạng cũ: cùng ngày, không reset */
+        cfg->lastMday = today; /* first time / converting from the old form: same day, do not reset */
         CFG_Save();
         return;
     }
@@ -458,8 +458,8 @@ static void ResetDailyCountersIfNeeded(const HalDateTime_t *rtc)
     CFG_Save();
 }
 
-/** 1 khi tin được ngày của RTC: đã có giờ GNSS hoặc giờ Server từ lúc khởi động,
- *  hoặc đã chạy đủ lâu (không có mạng / GNSS vẫn phải sang ngày) */
+/** 1 when the RTC date can be trusted: GNSS or Server time has been available since boot,
+ *  or the device has been running long enough (day rollover must still happen without network / GNSS) */
 static int s_rtcServerTimeOk = 0;
 static int RtcDateTrusted(void)
 {
@@ -470,8 +470,8 @@ static int RtcDateTrusted(void)
     return (GetTickNow() / (uint32_t)HAL_TICKS_PER_SEC) >= (uint32_t)DAY_RTC_TRUST_UPTIME_SEC;
 }
 
-/** Mỗi vòng lúc thức, mọi trạng thái (cả lúc chưa có Server): sang ngày thì
- *  reset ngay, trước khi lưu điểm mù / đăng nhập / gửi bản tin của ngày mới */
+/** Every awake loop, every state (including before a Server session): on a day change
+ *  reset immediately, before storing a blind-spot record / logging in / sending the new day's messages */
 static void DailyRolloverPoll(void)
 {
     HalDateTime_t rtc;
@@ -481,14 +481,14 @@ static void DailyRolloverPoll(void)
     if (HAL_GNSS_GetRtc(&rtc) != 0) return;
     ResetDailyCountersIfNeeded(&rtc);
 }
-// Xử lý gửi Frame mạng
+// Send network frame
 static int NetworkSendFrame(const char *frame)
 {
     int ret = Network_Send(frame, (uint32_t)strlen(frame));
     return (ret > 0) ? 0 : -1;
 }
 
-// Xử lý gửi sự kiện đỗ xe
+// Send park event
 static void NASA_ParkSendEvent(const ParkEvent_t *evt)
 {
     static char frame[400];
@@ -516,7 +516,7 @@ static void NASA_ParkUpdate(const char *dateTime, double lat, double lon, double
     uint32_t nowTick = GetTickNow();
 
     GPS_Snapshot(&gps);
-    /* Ngủ sâu không chạy quy tắc đỗ; giữ cờ để không gửi 6-2 lúc đang vào ngủ */
+    /* Deep sleep does not run park rules; keep the flag so 6-2 is not sent while entering sleep */
     s_parkState.holdPeriodic = NASA_IsSleeping();
     if (ParkRules_Process(&s_parkState, &gps, GPS_IsParked(), GPS_IsMoving(),
                           nowTick, (uint32_t)HAL_TICKS_PER_SEC,
@@ -529,8 +529,8 @@ static void NASA_ParkUpdate(const char *dateTime, double lat, double lon, double
     }
 }
 
-// thay đổi tốc độ
-/** Chu kỳ gửi khi chạy theo mức cua (0 = thường, 1 = cua, 2 = cua gấp) */
+// speed change
+/** Moving send period by turn level (0 = normal, 1 = turn, 2 = sharp turn) */
 static int TurnPeriodSec(int level)
 {
     int turnPeriod;
@@ -545,7 +545,7 @@ static int TurnPeriodSec(int level)
 static int GetAdaptivePeriodSec(double speedKph, double headingDeg)
 {
     if (speedKph < HEADING_MIN_SPEED_KPH) return CFG_GetPeriodMoving();
-    /* Gia tốc ngang xác nhận đang vào cua: rút ngắn ngay, không chờ hướng GPS lệch đủ góc */
+    /* Lateral acceleration confirms a turn: shorten immediately, do not wait for GPS heading to change enough */
     if (s_turnLevel >= 2) return TurnPeriodSec(2);
 
     if (s_prevSentHeadingDeg >= 0.0) {
@@ -559,7 +559,7 @@ static int GetAdaptivePeriodSec(double speedKph, double headingDeg)
     }
     return TurnPeriodSec(s_turnLevel);
 }
-// Xử lý điền thông tin Backup từ GPS
+// Fill backup record from GPS
 static void FillBackupFromGps(BackupRecord_t *rec, const GpsSnapshot_t *gps,
                               const char *dateTime, uint8_t csq, uint32_t status, float voltage)
 {
@@ -583,8 +583,8 @@ static void FillBackupFromGps(BackupRecord_t *rec, const GpsSnapshot_t *gps,
 }
 
 /**
- * Bản ghi điểm mù chỉ có giá trị khi đặt được lên dòng thời gian và lên bản đồ:
- * cần thời gian hợp lệ và đã từng có vị trí GPS.
+ * A blind-spot record is useful only if it can be placed on a timeline and on a map:
+ * it needs a valid time and a GPS position at some point.
  */
 static int BackupRecordUsable(const BackupRecord_t *rec)
 {
@@ -602,7 +602,7 @@ static void PushBackupIfUsable(const BackupRecord_t *rec)
     }
 }
 
-// Xử lý gửi dữ liệu Track hoặc Backup
+// Send track or backup data
 static int SendTrackOrBackup(int msgCode, const char *dateTime, uint8_t csq)
 {
     static char frame[360];
@@ -641,7 +641,7 @@ static int SendTrackOrBackup(int msgCode, const char *dateTime, uint8_t csq)
     return 0;
 }
 
-// Xử lý phát lại bản tin
+// Replay messages
 static int ReplayOneBackup(void)
 {
     BackupRecord_t rec;
@@ -650,10 +650,10 @@ static int ReplayOneBackup(void)
     char msgId[16] = {0};
     GpsSnapshot_t gps;
 
-    /* Peek trước — chỉ CommitPop sau khi gửi TCP thành công. */
+    /* Peek first — CommitPop only after a successful TCP send. */
     if (!Backup_Peek(&rec)) return 0;
 
-    /* Bản tin sự kiện 5 / 6 lưu khi mất mạng: gửi lại nguyên khung đã đóng gói */
+    /* Event messages 5 / 6 stored while offline: resend the packed frame as-is */
     if (rec.used == BACKUP_KIND_TEXT) {
         static char text[BACKUP_TEXT_MAX + 1];
         int slots = 0;
@@ -670,7 +670,7 @@ static int ReplayOneBackup(void)
         return 1;
     }
 
-    /* Bản ghi cũ không có thời gian / vị trí hợp lệ: bỏ, không gán giờ hiện tại */
+    /* Old record without valid time / position: drop it, do not assign the current time */
     if (!BackupRecordUsable(&rec)) {
         HAL_LOG("[NASA/Replay] drop record without valid time/position (dt=%.19s)", rec.datetime);
         Backup_CommitPop();
@@ -693,13 +693,13 @@ static int ReplayOneBackup(void)
 
     HAL_LOG("[NASA/Replay] %s", frame);
     if (NetworkSendFrame(frame) < 0) {
-        return -1; /* giu nguyen hang doi, thu lai sau */
+        return -1; /* keep the queue unchanged, retry later */
     }
     Backup_CommitPop();
     s_messageIdNum++;
     return 1;
 }
-// Xử lý phát lại chuỗi dữ liệu
+// Replay data string
 static void ReplayBurst(void)
 {
     int i;
@@ -709,7 +709,7 @@ static void ReplayBurst(void)
     }
     Backup_Flush();
 }
-// Xử lý chuỗi dữ liệu nhận từ server
+// Handle data string received from the server
 void NASA_OnServerProtocolLine(const char *line)
 {
     if (!line) return;
@@ -732,9 +732,9 @@ void NASA_OnServerProtocolLine(const char *line)
             s_serverLastPacket[sizeof(s_serverLastPacket) - 1] = '\0';
         }
         if (n >= 3) {
-            /* ACK: !NASA,1,<giờ Server>,<gói cuối>,... Giờ Server (giờ Việt Nam)
-             * đặt / sửa RTC: sau mất nguồn RTC có thể chưa có giờ hoặc bị modem
-             * đặt sai (log 18/11 lệch +1 giờ) mà chưa có fix GNSS để sửa */
+            /* ACK: !NASA,1,<Server time>,<last packet>,... Server time (Vietnam time)
+             * sets / corrects the RTC: after power loss the RTC may have no time or the modem
+             * may have set it wrong (18/11 log was +1 hour off) before a GNSS fix is available to correct it */
             HalDateTime_t srv;
             if (UTIL_ParseDateTime(fields[2], &srv) == 0) {
                 (void)UTIL_CorrectRtc(&srv, "server");
@@ -747,7 +747,7 @@ void NASA_OnServerProtocolLine(const char *line)
         HAL_LOG("[NASA] Unhandled protocol line: %s", line);
     }
 }
-/* ============================ Ngủ sâu tiết kiệm ắc quy ============================ */
+/* ============================ Deep sleep to save the battery ============================ */
 
 static uint32_t NonZeroTick(uint32_t t)
 {
@@ -764,27 +764,27 @@ int NASA_IsSleeping(void)
     return (s_pwrState != PWR_AWAKE) ? 1 : 0;
 }
 
-/* Gọi được từ ngắt GPIO: chỉ ghi 2 biến */
+/* Callable from a GPIO interrupt: only writes 2 variables */
 void NASA_WakeRequest(const char *reason)
 {
     s_wakeReqReason = reason ? reason : "?";
     s_wakeReq = 1;
 }
 
-/* Ngắt cạnh xuống chân ACC: chưa chắc ACC bật (nhiễu / sự kiện thức khác của
- * module), SleepPoll đọc lại mức chân rồi mới thức */
+/* Falling-edge interrupt on the ACC pin: ACC may not actually be on (noise / another wake event
+ * of the module); SleepPoll re-reads the pin level before waking */
 void NASA_AccIrq(void)
 {
     s_accIrq = 1;
 }
 
-/** Chu kỳ báo cáo khi ACC tắt (lúc ngủ sâu không có báo cáo nào) */
+/** Report period when ACC is off (no reports during deep sleep) */
 static int StoppedPeriodSec(void)
 {
     return CFG_GetPeriodStopped();
 }
 
-/** Ắc quy yếu: đo khi ACC tắt, mỗi 10 s, xác nhận vài lần liên tiếp, có trễ khi hết yếu */
+/** Weak battery: measure when ACC is off, every 10 s, confirm several times in a row, with hysteresis when recovered */
 static void SleepCheckBattery(void)
 {
     uint32_t now = GetTickNow();
@@ -816,16 +816,16 @@ static void SleepCheckBattery(void)
     }
 }
 
-/** @return NULL nếu được ngủ, ngược lại là lý do không ngủ / phải thức */
+/** @return NULL if sleep is allowed, otherwise the reason sleep is blocked / the device must stay awake */
 static const char *SleepBlockReason(void)
 {
     int mode = CFG_GetAccMode();
 
     if (!CFG_GetSleepEnabled()) return "sleep disabled";
     if (!CFG_IsDeviceEnabled()) return "device disabled";
-    /* Không tin được dây ACC thì không có gì đánh thức khi xe chạy */
+    /* If the ACC wire cannot be trusted, nothing can wake the device when the vehicle moves */
     if (s_accRaw < 0 || mode == 0 || (mode == 2 && !s_accWireSeenOn)) return "no ACC wire";
-    /* Đang ngủ thì gpio_status không lọc ACC (s_accRaw cũ): SleepPoll đọc thẳng chân */
+    /* While asleep gpio_status does not debounce ACC (s_accRaw is stale): SleepPoll reads the pin directly */
     if (s_pwrState == PWR_AWAKE) {
         if (IsAccOn()) return "ACC on";
         if (GPS_IsMoving()) return "moving";
@@ -835,24 +835,24 @@ static const char *SleepBlockReason(void)
     return NULL;
 }
 
-/* Ngữ cảnh ngắt: chỉ đặt cờ, SleepPoll đọc OUTS1 để xóa ngắt */
+/* Interrupt context: only set the flag; SleepPoll reads OUTS1 to clear the interrupt */
 static void MotionIsr(void)
 {
     s_motionIrq = 1;
 }
 
-/** Đang ngủ: xử lý ngắt chuyển động; @return 1 nếu đủ điều kiện thức */
+/** While asleep: handle a motion interrupt; @return 1 if wake conditions are met */
 static int MotionPoll(uint32_t now)
 {
     int outs;
 
     if (!s_motionArmed || !CFG_GetMotionWakeEnabled() || !CFG_GetAccelEnabled()) return 0;
-    /* Chân không hỗ trợ đánh thức: vẫn thấy được ngắt chốt (mức thấp) mỗi vòng */
+    /* Pin cannot wake the module: the latched interrupt (low level) is still visible every loop */
     if (!s_motionIrq && HAL_GPIO_Read(LIS3DSH_INT1_PIN) != 0) return 0;
     s_motionIrq = 0;
     outs = LIS3DSH_MotionClear();
     if (outs < 0) {
-        /* Không đọc được OUTS: không tin INT1 (chân treo mức thấp sẽ đánh thức giả liên tục) */
+        /* Cannot read OUTS: do not trust INT1 (a pin stuck low would cause continuous false wakes) */
         AccelSleepFail("motion clear");
         (void)HAL_OS_SystemSleepEnable(1);
         return 0;
@@ -866,12 +866,12 @@ static int MotionPoll(uint32_t now)
     HAL_LOG("[SLEEP] motion #%d/%d in %ds window (OUTS=0x%02X)",
             s_motionCount, CFG_GetMotionEvents(), CFG_GetMotionWindowSec(), outs & 0xFF);
     if (s_motionCount >= CFG_GetMotionEvents()) return 1;
-    /* Ngắt đánh thức đã tắt sleep hệ thống: chưa đủ thì cho ngủ lại */
+    /* The wake interrupt already disabled system sleep: if not enough, allow sleep again */
     (void)HAL_OS_SystemSleepEnable(1);
     return 0;
 }
 
-/** Góc (độ) giữa 2 véc-tơ trọng lực; -1 nếu không phải trọng lực tĩnh (đang rung / lắc) */
+/** Angle (degrees) between 2 gravity vectors; -1 if this is not static gravity (shaking / rocking) */
 static double TiltDeg(const int32_t a[3], const int32_t b[3])
 {
     double na = sqrt((double)a[0] * a[0] + (double)a[1] * a[1] + (double)a[2] * a[2]);
@@ -885,7 +885,7 @@ static double TiltDeg(const int32_t a[3], const int32_t b[3])
     return acos(c) * 57.29578;
 }
 
-/** Lúc vào ngủ: lưu véc-tơ trọng lực làm mốc nghiêng */
+/** On sleep entry: store the gravity vector as the tilt reference */
 static void TiltArm(void)
 {
     s_tiltRefOk = 0;
@@ -901,7 +901,7 @@ static void TiltArm(void)
             (long)s_tiltRef[0], (long)s_tiltRef[1], (long)s_tiltRef[2], MOTION_TILT_DEG);
 }
 
-/** Đang ngủ: góc nghiêng so với lúc vào ngủ; @return 1 nếu lệch quá ngưỡng 2 lần đọc cách 1 s */
+/** While asleep: tilt angle versus sleep entry; @return 1 if over threshold on 2 reads 1 s apart */
 static int TiltPoll(void)
 {
     int32_t g[3];
@@ -914,7 +914,7 @@ static int TiltPoll(void)
     }
     s_sleepAccelFailCnt = 0;
     deg = TiltDeg(s_tiltRef, g);
-    if (deg < 0.0) return 0; /* đang rung: để cảm biến rung xử lý */
+    if (deg < 0.0) return 0; /* currently shaking: leave it to the shake sensor */
     s_tiltLastDeg10 = (int)(deg * 10.0 + 0.5);
     if (deg < (double)MOTION_TILT_DEG) return 0;
 
@@ -931,7 +931,7 @@ static int TiltPoll(void)
     return 1;
 }
 
-/** Không có phiên Server lúc vào ngủ: lưu vị trí cuối vào điểm mù */
+/** No Server session at sleep entry: store the last position in the blind-spot buffer */
 static void SleepStoreReport(void)
 {
     char dtBuf[40] = {0};
@@ -949,9 +949,9 @@ static void SleepStoreReport(void)
 }
 
 /**
- * Vào ngủ sâu: gửi bản tin cuối, ngắt Server, tắt sóng / GNSS, nạp cảm biến rung,
- * cho module sleep. Từ đây NASA_RunStep chỉ chạy SleepDeepStep.
- * lastReport = 0: thức định kỳ đã gửi bản tin rồi, không gửi thêm.
+ * Enter deep sleep: send the last message, disconnect the Server, turn radio / GNSS off, load the shake sensor,
+ * allow module sleep. From here NASA_RunStep only runs SleepDeepStep.
+ * lastReport = 0: a periodic wake already sent the message, do not send another.
  */
 static void SleepEnter(uint32_t idleSec, int lastReport)
 {
@@ -962,9 +962,9 @@ static void SleepEnter(uint32_t idleSec, int lastReport)
     s_periodicWake = 0;
     s_periodicSent = 0;
 
-    /* Bản tin vị trí cuối trước khi ngủ */
+    /* Last position message before sleep */
     if (!lastReport) {
-        /* thức định kỳ: bản tin đã gửi sau đăng nhập */
+        /* periodic wake: message already sent after login */
     } else if (NASA_IsSessionActive()) {
         char dtBuf[40] = {0};
         uint8_t csq = 0;
@@ -972,7 +972,7 @@ static void SleepEnter(uint32_t idleSec, int lastReport)
         HAL_NET_GetCsq(&csq);
         if (SendTrackOrBackup(2, dtBuf, csq) == 0) {
             HAL_LOG("[SLEEP] last report sent");
-            HAL_OS_TaskSleep(HAL_TICKS_PER_SEC); /* cho TCP gửi hết trước khi đóng */
+            HAL_OS_TaskSleep(HAL_TICKS_PER_SEC); /* let TCP finish sending before close */
         }
     } else {
         SleepStoreReport();
@@ -982,7 +982,7 @@ static void SleepEnter(uint32_t idleSec, int lastReport)
 
     Network_Disconnect();
     s_loginAcked = 0;
-    s_nasaState = STATE_INIT; /* thức thì kích hoạt PDP, kết nối, đăng nhập lại */
+    s_nasaState = STATE_INIT; /* on wake, activate PDP, connect, log in again */
     if (HAL_NET_SetFlightMode(1) != 0) HAL_LOG("[SLEEP] radio off (CFUN=4) fail");
     HAL_GNSS_SetPower(0);
 
@@ -1002,7 +1002,7 @@ static void SleepEnter(uint32_t idleSec, int lastReport)
         }
     }
     TiltArm();
-    /* Tự kiểm SM2 lúc nạp cố ý gây ngắt INT1: xóa cờ sau khi nạp */
+    /* SM2 self-check during load intentionally raises INT1: clear the flag after load */
     s_accIrq = 0;
     s_motionIrq = 0;
     s_pwrState = PWR_SLEEP;
@@ -1028,9 +1028,9 @@ static void SleepExit(const char *reason)
     s_tiltRefOk = 0;
     if (HAL_NET_SetFlightMode(0) != 0) HAL_LOG("[SLEEP] radio on (CFUN=1) fail");
     HAL_GNSS_SetPower(1);
-    INDICATION_Wake(); /* gpio_status chạy lại ngay: lọc ACC, LED, nuôi watchdog */
+    INDICATION_Wake(); /* gpio_status resumes immediately: ACC debounce, LEDs, feed watchdog */
     s_holdStartTick = NonZeroTick(now);
-    /* 15 phút mất kết nối (CheckNetworkDisconnTimeout) tính lại từ lúc thức */
+    /* 15-minute disconnect (CheckNetworkDisconnTimeout) restarts from wake */
     s_disconnStartTick = 0;
     s_nasaState = STATE_INIT;
     s_trackingImmediateSend = 1;
@@ -1038,8 +1038,8 @@ static void SleepExit(const char *reason)
 }
 
 /**
- * Gọi mỗi vòng của nasa_reporter: đang thức thì quyết định vào ngủ, đang ngủ thì
- * chỉ xét chân ACC và cảm biến gia tốc để thức.
+ * Called every nasa_reporter loop: while awake, decide whether to enter sleep; while asleep,
+ * only check the ACC pin and accelerometer to wake.
  */
 static void SleepPoll(void)
 {
@@ -1062,12 +1062,12 @@ static void SleepPoll(void)
             int done;
 
             if (block || wakeReq) {
-                /* ACC bật / xe chạy / FOTA / lệnh từ Server, SMS: thức hẳn như thường */
+                /* ACC on / vehicle moving / FOTA / Server or SMS command: stay fully awake as usual */
                 HAL_LOG("[SLEEP] periodic wake -> full wake: %s", block ? block : wakeReason);
                 s_periodicWake = 0;
                 s_periodicSent = 0;
             } else {
-                /* Đã gửi bản tin và phát bù hết điểm mù, hoặc quá thời gian: ngủ lại */
+                /* Message sent and blind-spot buffer fully replayed, or time expired: sleep again */
                 done = s_periodicSent && Backup_Count() == 0;
                 if (!done && (now - s_periodicTick) < SecToTicks(SLEEP_PERIODIC_AWAKE_MAX_SEC)) return;
                 if (!done) HAL_LOG("[SLEEP] periodic wake: no report after %ds (server=%d) -> sleep again",
@@ -1077,7 +1077,7 @@ static void SleepPoll(void)
                 return;
             }
         }
-        if (wakeReq) s_holdStartTick = NonZeroTick(now); /* SMS / lệnh khi đang thức: hoãn ngủ */
+        if (wakeReq) s_holdStartTick = NonZeroTick(now); /* SMS / command while awake: postpone sleep */
         if (block) {
             s_idleStartTick = 0;
             return;
@@ -1096,14 +1096,14 @@ static void SleepPoll(void)
         delaySec = CFG_GetSleepDelaySec();
         if (s_battLow && delaySec > SLEEP_LOW_BATT_DELAY_SEC) delaySec = SLEEP_LOW_BATT_DELAY_SEC;
         if (idleSec < (uint32_t)delaySec) return;
-        /* Đang có phiên mà còn điểm mù: phát bù hết rồi mới ngủ */
+        /* Session active and blind-spot records remain: replay them all before sleeping */
         if (NASA_IsSessionActive() && Backup_Count() > 0) return;
         SleepEnter(idleSec, 1);
         return;
     }
 
-    /* Đang ngủ: chỉ ACC và cảm biến gia tốc đánh thức (sóng tắt nên không có SMS /
-     * lệnh Server); cấu hình đổi thì cũng thức */
+    /* While asleep: only ACC and the accelerometer wake the device (radio is off so there is no SMS /
+     * Server command); a configuration change also wakes it */
     block = SleepBlockReason();
     if (block) {
         SleepExit(block);
@@ -1113,8 +1113,8 @@ static void SleepPoll(void)
         SleepExit(wakeReason);
         return;
     }
-    /* gpio_status đang chờ nên không lọc ACC: đọc thẳng chân (active-low), đọc
-     * lại sau 100 ms cho chắc; ngắt chỉ để thức sớm hơn */
+    /* gpio_status is waiting so it does not debounce ACC: read the pin directly (active-low), read
+     * again after 100 ms to be sure; the interrupt only wakes earlier */
     if (HAL_GPIO_Read(GPIO_ACC_IN) == 0) {
         HAL_OS_TaskSleep(SLEEP_ACC_CONFIRM_TICKS);
         if (HAL_GPIO_Read(GPIO_ACC_IN) == 0) {
@@ -1125,11 +1125,11 @@ static void SleepPoll(void)
     if (accIrq) {
         HAL_LOG("[SLEEP] ACC interrupt but pin %d high (ACC off) -> ignore, usb=%d",
                 GPIO_ACC_IN, HAL_OS_UsbConnected());
-        /* Ngắt đánh thức đã tắt sleep hệ thống: cho ngủ lại */
+        /* The wake interrupt already disabled system sleep: allow sleep again */
         (void)HAL_OS_SystemSleepEnable(1);
     }
     if (MotionPoll(now)) {
-        s_idleStartTick = NonZeroTick(now); /* đếm lại thời gian chờ ngủ */
+        s_idleStartTick = NonZeroTick(now); /* restart the sleep wait timer */
         SleepExit("motion");
         return;
     }
@@ -1138,14 +1138,14 @@ static void SleepPoll(void)
         SleepExit("tilt");
         return;
     }
-    /* Thức định kỳ: bật sóng, kết nối, gửi 1 bản tin (SleepExit đặt gửi ngay) rồi ngủ lại */
+    /* Periodic wake: radio on, connect, send 1 message (SleepExit requests an immediate send) then sleep again */
     if (CFG_GetSleepWakeSec() > 0 &&
         (now - s_sleepStartTick) >= SecToTicks((uint32_t)CFG_GetSleepWakeSec())) {
         SleepExit("periodic");
         s_periodicWake = 1;
         s_periodicSent = 0;
         s_periodicTick = NonZeroTick(GetTickNow());
-        s_holdStartTick = 0; /* ngủ lại ngay khi gửi xong, không giữ SLEEP_EVENT_HOLD_SEC */
+        s_holdStartTick = 0; /* sleep again as soon as the send finishes, do not hold SLEEP_EVENT_HOLD_SEC */
         return;
     }
     if (SLEEP_STATUS_LOG_SEC > 0 &&
@@ -1160,9 +1160,9 @@ static void SleepPoll(void)
 }
 
 /**
- * Một vòng của nasa_reporter lúc ngủ sâu: nghỉ SLEEP_POLL_SEC giây rồi xét ACC /
- * cảm biến. gpio_status đang chờ nên task này tự nuôi watchdog phần mềm và phần
- * cứng (16 s); gpio_status vẫn thức mỗi SLEEP_IDLE_TASK_SEC giây canh task này treo.
+ * One nasa_reporter loop during deep sleep: idle SLEEP_POLL_SEC seconds then check ACC /
+ * the sensor. gpio_status is waiting, so this task feeds the software and hardware
+ * watchdogs itself (16 s); gpio_status still wakes every SLEEP_IDLE_TASK_SEC seconds to watch for this task hanging.
  */
 static void SleepDeepStep(void)
 {
@@ -1179,9 +1179,9 @@ static void SleepDeepStep(void)
 }
 
 /**
- * Lấy mẫu khi chưa có phiên với Server (đang kết nối lại / chờ ACK / chờ thử
- * lại): chạy quy tắc dừng đỗ + lái xe và lưu vị trí vào bộ đệm điểm mù theo
- * chu kỳ, để hành trình không bị thủng trong lúc mất mạng.
+ * Sample when there is no Server session (reconnecting / waiting for ACK / waiting to retry):
+ * run park/stop + driving rules and store positions in the blind-spot buffer on the
+ * same period, so the journey has no hole while the network is down.
  */
 static void OfflineSample(void)
 {
@@ -1197,7 +1197,7 @@ static void OfflineSample(void)
     NASA_ParkUpdate(dtBuf, gps.lat, gps.lon, gps.speedKph);
     NASA_WorkUpdate(dtBuf, gps.lat, gps.lon, gps.speedKph);
 
-    /* Đang ngủ: không đọc CSQ / lưu điểm mù (vị trí cuối đã lưu lúc vào ngủ) */
+    /* While asleep: do not read CSQ / store blind-spot records (last position was stored at sleep entry) */
     if (NASA_IsSleeping()) return;
 
     voltage = NASA_GetVoltage();
@@ -1205,15 +1205,15 @@ static void OfflineSample(void)
     HAL_NET_GetCsq(&csq);
     FillBackupFromGps(&bak, &gps, dtBuf, csq, status, voltage);
 
-    /* Cùng chu kỳ với lúc gửi trực tiếp (theo ACC + góc cua), để mật độ điểm
-     * trong điểm mù giống hệt lúc có mạng. */
+    /* Same period as live sending (by ACC + turn angle), so point density
+     * in the blind-spot buffer matches the online case. */
     {
         uint32_t nowTick = GetTickNow();
         int periodSec = (IsAccOn() || s_naActive) ? GetAdaptivePeriodSec(gps.speedKph, gps.headingDeg)
                                                   : StoppedPeriodSec();
 
         if (s_lastTrackingTick == 0) {
-            /* Vừa khởi động: chỉ đặt mốc, không lưu bản ghi thừa khi kết nối bình thường */
+            /* Just booted: only set the mark, do not store extra records when the connection is normal */
             s_lastTrackingTick = (nowTick != 0) ? nowTick : 1;
         } else if ((nowTick - s_lastTrackingTick) >= (uint32_t)periodSec * (uint32_t)HAL_TICKS_PER_SEC) {
             PushBackupIfUsable(&bak);
@@ -1223,7 +1223,7 @@ static void OfflineSample(void)
     }
 }
 
-// Xử lý trạng thái ban đầu
+// Handle initial state
 static NasaState_t Handle_StateInit(int pdp_id)
 {
     int ret;
@@ -1242,7 +1242,7 @@ static NasaState_t Handle_StateInit(int pdp_id)
     return STATE_ERROR_RETRY;
 }
 
-// Xử lý trạng thái kết nối
+// Handle connect state
 static NasaState_t Handle_StateConnect(void)
 {
     int ret = Network_Connect(CFG_GetServerHost(), CFG_GetServerPort());
@@ -1250,7 +1250,7 @@ static NasaState_t Handle_StateConnect(void)
     OfflineSample();
     return (ret == 0) ? STATE_LOGIN : STATE_ERROR_RETRY;
 }
-// Xử lý trạng thái đăng nhập
+// Handle login state
 static NasaState_t Handle_StateLogin(void)
 {
     char dateTime[40] = {0};
@@ -1296,7 +1296,7 @@ static NasaState_t Handle_StateLogin(void)
     return STATE_TRACKING;
 }
 
-// Xử lý trạng thái định vị và gửi dữ liệu
+// Handle tracking and send data
 static NasaState_t Handle_StateTracking(void)
 {
     HalDateTime_t rtc;
@@ -1314,8 +1314,8 @@ static NasaState_t Handle_StateTracking(void)
         return STATE_ERROR_RETRY;
     }
 
-    /* đang có mạng: tải AGPS nếu lâu chưa bắt được vệ tinh, hỏi vị trí LBS khi
-     * mất GPS (ngủ thì GNSS tắt, giữ vị trí cuối) */
+    /* network available: download AGPS if satellites have not been acquired for a long time, request LBS position when
+     * GPS is lost (while asleep GNSS is off, keep the last position) */
     if (!NASA_IsSleeping()) {
         GPS_AgpsPoll();
         GPS_LbsPoll();
@@ -1330,13 +1330,12 @@ static NasaState_t Handle_StateTracking(void)
 
     HAL_GNSS_GetRtc(&rtc);
     if (rtc.tm_year >= 2020 && rtc.tm_year <= 2100) {
-        /* Reset bộ đếm ngày: DailyRolloverPoll (mọi trạng thái, không chờ đăng nhập) */
+        /* Reset daily counters: DailyRolloverPoll (every state, does not wait for login) */
 
-        /* Lich reset cmd 32 */
-        /* Lịch reset cmd 32: A ngày một lần (tính từ lần khởi động), lúc B giờ.
-         * Trước đây bỏ qua A (ngày nào cũng reset) và khởi động lại xong vẫn
-         * còn trong phút 0 thì reset lặp (lastResetDay về -1 sau reset). Nay
-         * cần đã chạy >= (A - 1) ngày + SCHEDULE_RESET_MIN_UPTIME_SEC. */
+        /* Reset schedule cmd 32: once every A days (counted from boot), at hour B.
+         * Previously A was ignored (reset every day) and after reboot, if still
+         * in minute 0 it reset again (lastResetDay went back to -1 after reset). Now
+         * it requires uptime >= (A - 1) days + SCHEDULE_RESET_MIN_UPTIME_SEC. */
         if (CFG_Get()->resetEveryDays > 0 &&
             rtc.tm_hour == CFG_Get()->resetAtHour &&
             rtc.tm_min == 0) {
@@ -1369,13 +1368,13 @@ static NasaState_t Handle_StateTracking(void)
                 uint32_t nowTick = GetTickNow();
                 uint32_t periodTicks;
 
-                /* Xe bị dời khi tắt ACC: báo dày như lúc chạy */
+                /* Vehicle moved with ACC off: report as frequently as when moving */
                 if (!accOn && !s_naActive) periodSec = StoppedPeriodSec();
                 else periodSec = GetAdaptivePeriodSec(gpsTemp.speedKph, gpsTemp.headingDeg);
 
                 periodTicks = (uint32_t)periodSec * (uint32_t)HAL_TICKS_PER_SEC;
 
-                /* Đang ngủ: không gửi theo chu kỳ, chỉ gửi khi SleepPoll yêu cầu */
+                /* While asleep: do not send on the period, only send when SleepPoll requests it */
                 if (s_trackingImmediateSend || s_lastTrackingTick == 0 ||
                     (!sleeping && (nowTick - s_lastTrackingTick) >= periodTicks)) {
                     uint8_t csq = 0;
@@ -1395,18 +1394,18 @@ static NasaState_t Handle_StateTracking(void)
     return STATE_TRACKING;
 }
 
-/** Bật đánh thức bằng INT1 khi có cảm biến (lúc khởi động hoặc khi cảm biến hồi lại) */
+/** Enable INT1 wake when the sensor is present (at boot or when the sensor recovers) */
 static void MotionWakeSetup(void)
 {
     if (s_motionWakeOk || !LIS3DSH_IsReady() || LIS3DSH_INT1_PIN < 0) return;
-    /* INT1 chốt, tích cực mức thấp (drv_lis3dsh.c) */
+    /* INT1 latched, active low (drv_lis3dsh.c) */
     if (HAL_GPIO_WakeupEnable(LIS3DSH_INT1_PIN, HAL_GPIO_EDGE_FALL, MotionIsr) != 0) {
         HAL_LOG("[LIS3DSH] INT1 wakeup not available on pin %d, polling only", LIS3DSH_INT1_PIN);
     }
     s_motionWakeOk = 1;
 }
 
-// Xử lý khởi tạo
+// Handle initialization
 void NASA_Init(void)
 {
     s_nasaState = STATE_INIT;
@@ -1421,7 +1420,7 @@ void NASA_Init(void)
             (unsigned long)HAL_ADC_ReadMv(1), (unsigned long)HAL_ADC_ReadMv(2),
             VOLT_ADC_CHANNEL, (double)VOLT_DIVIDER_RATIO);
     MotionWakeSetup();
-    /* Flash rời khởi tạo lỗi lúc bật nguồn → thử lại trước khi chọn nơi lưu backup */
+    /* External flash init failed at power-on → retry before choosing backup storage */
     if (!EN25_IsReady()) EN25_Init();
     Backup_Init();
 
@@ -1439,17 +1438,17 @@ void NASA_Init(void)
     s_disconnStartTick = 0;
     NASA_FeedWatchdog();
 }
-// Xử lý làm mới Watchdog
+// Refresh watchdog
 void NASA_FeedWatchdog(void)
 {
     s_lastWatchdogFeedTick = GetTickNow();
 }
 int NASA_IsStarted(void)
 {
-    /* NASA_Init nuôi watchdog lần đầu ở cuối hàm */
+    /* NASA_Init feeds the watchdog for the first time at the end of the function */
     return (s_lastWatchdogFeedTick != 0) ? 1 : 0;
 }
-// Kiểm tra Watchdog
+// Check watchdog
 int NASA_IsWatchdogTimeout(void)
 {
     uint32_t now = GetTickNow();
@@ -1460,12 +1459,12 @@ int NASA_IsWatchdogTimeout(void)
     return 0;
 }
 
-#define NET_DISCONN_RESET_SEC (15 * 60) /* 15 phút = 900s */
-// Xử lý kiểm tra timeout kết nối
+#define NET_DISCONN_RESET_SEC (15 * 60) /* 15 minutes = 900s */
+// Check connection timeout
 static void CheckNetworkDisconnTimeout(void)
 {
     uint32_t now = GetTickNow();
-    /* Đang ngủ: mất kết nối là chuyện bình thường (thử lại thưa), không reset */
+    /* While asleep: disconnect is normal (retries are sparse), do not reset */
     if (!CFG_IsDeviceEnabled() || NASA_IsSleeping()) {
         s_disconnStartTick = 0;
         return;
@@ -1483,7 +1482,7 @@ static void CheckNetworkDisconnTimeout(void)
 
     if (now >= s_disconnStartTick &&
         (now - s_disconnStartTick) >= (uint32_t)(NET_DISCONN_RESET_SEC * HAL_TICKS_PER_SEC)) {
-        HAL_LOG("[NASA] Mat ket noi >15 phut (%ds) -> Tu dong SysReset modem...", NET_DISCONN_RESET_SEC);
+        HAL_LOG("[NASA] Disconnected >15 min (%ds) -> automatic SysReset of the modem...", NET_DISCONN_RESET_SEC);
         NASA_SysReset(RST_CAUSE_NET_DISCONN);
     }
 }
@@ -1496,7 +1495,7 @@ void NASA_OnSimChanged(const char *iccid)
     s_simChanged = 1;
 }
 
-/** Áp dụng ICCID mới: nếu khác ICCID đang dùng thì đăng nhập lại */
+/** Apply a new ICCID: if it differs from the ICCID in use, log in again */
 static void ApplySimChange(void)
 {
     if (!s_simChanged) return;
@@ -1510,11 +1509,11 @@ static void ApplySimChange(void)
         Network_Disconnect();
         s_loginAcked = 0;
     }
-    /* Kết nối lại ngay, không chờ hết vòng thử lại */
+    /* Reconnect immediately, do not wait for the retry loop to finish */
     s_nasaState = STATE_INIT;
 }
 
-/** Log gia tốc định kỳ lúc thức để kiểm tra lắp đặt LIS3DSH (ACCEL_LOG_SEC) */
+/** Periodic acceleration log while awake to check LIS3DSH mounting (ACCEL_LOG_SEC) */
 static void AccelLogPoll(void)
 {
     static uint32_t s_lastTick = 0;
@@ -1531,48 +1530,48 @@ static void AccelLogPoll(void)
     }
 }
 
-/* ---- Kiểm tra sức khỏe LIS3DSH (AccelHealthPoll; xem bằng sa,43, tắt / bật bằng na,43,off|on) ---- */
+/* ---- LIS3DSH health check (AccelHealthPoll; view with sa,43, disable / enable with na,43,off|on) ---- */
 enum {
     ACCEL_FAULT_NONE = 0,
-    ACCEL_FAULT_ABSENT,   /* không tìm thấy / khởi tạo lỗi */
-    ACCEL_FAULT_I2C,      /* lỗi I2C liên tiếp */
-    ACCEL_FAULT_ID,       /* WHO_AM_I sai liên tiếp */
-    ACCEL_FAULT_CONFIG,   /* CTRL_REG4 mất cấu hình (chip tự reset) */
-    ACCEL_FAULT_STUCK,    /* X/Y/Z thô đứng yên */
-    ACCEL_FAULT_GRAVITY,  /* |g| ngoài khoảng hợp lý kéo dài */
-    ACCEL_FAULT_VERIFY,   /* vừa khởi tạo lại, chờ ACCEL_VERIFY_OK lần kiểm tra tốt mới dùng lại */
+    ACCEL_FAULT_ABSENT,   /* not found / init failed */
+    ACCEL_FAULT_I2C,      /* consecutive I2C errors */
+    ACCEL_FAULT_ID,       /* consecutive wrong WHO_AM_I */
+    ACCEL_FAULT_CONFIG,   /* CTRL_REG4 lost configuration (chip reset itself) */
+    ACCEL_FAULT_STUCK,    /* raw X/Y/Z stuck */
+    ACCEL_FAULT_GRAVITY,  /* |g| outside the reasonable range for a long time */
+    ACCEL_FAULT_VERIFY,   /* just re-inited, wait for ACCEL_VERIFY_OK good checks before using again */
     ACCEL_FAULT_COUNT
 };
-#define ACCEL_VERIFY_OK 2 /* cần 2 lần để chứng minh dữ liệu không đứng yên */
+#define ACCEL_VERIFY_OK 2 /* 2 samples needed to prove the data is not stuck */
 static const char *const s_accelFaultName[ACCEL_FAULT_COUNT] = {
     "OK", "khong co cam bien", "loi I2C", "sai WHO_AM_I", "mat cau hinh (reset)",
     "du lieu dung yen", "|g| bat thuong", "dang kiem tra lai"
 };
-static int      s_accelFault = ACCEL_FAULT_NONE;     /* trạng thái hiện tại */
-static int      s_accelLastFault = ACCEL_FAULT_NONE; /* lỗi gần nhất đã gặp (kể cả đã hồi) */
-static int      s_accelFaultCount = 0;               /* số lần phát hiện lỗi từ lúc khởi động */
-static int      s_accelReinitCount = 0;              /* số lần khởi tạo lại thành công */
-static int      s_accelFailCnt = 0;                  /* lỗi I2C / ID liên tiếp */
+static int      s_accelFault = ACCEL_FAULT_NONE;     /* current state */
+static int      s_accelLastFault = ACCEL_FAULT_NONE; /* last error seen (including recovered) */
+static int      s_accelFaultCount = 0;               /* fault detections since boot */
+static int      s_accelReinitCount = 0;              /* successful re-inits */
+static int      s_accelFailCnt = 0;                  /* consecutive I2C / ID errors */
 static int      s_accelStuckCnt = 0;
 static int      s_accelBadGCnt = 0;
 static int      s_accelHaveRaw = 0;
 static int16_t  s_accelLastRaw[3];
 static int16_t  s_accelLastMg[3];
-static int      s_accelLastG = 0;                    /* |g| lần đo gần nhất (mg), 0 = chưa có */
-static uint32_t s_accelCheckTick = 0;                /* lần kiểm tra trước, 0 = chưa */
-static volatile int s_accelPowerReq = 0;            /* lệnh na,43,off|on: nasa_reporter bật / tắt cảm biến */
-static int      s_accelVerifyCnt = 0;                /* ACCEL_FAULT_VERIFY: số lần kiểm tra tốt liên tiếp */
+static int      s_accelLastG = 0;                    /* |g| of the last measurement (mg), 0 = none yet */
+static uint32_t s_accelCheckTick = 0;                /* previous check tick, 0 = none yet */
+static volatile int s_accelPowerReq = 0;            /* na,43,off|on command: nasa_reporter enables / disables the sensor */
+static int      s_accelVerifyCnt = 0;                /* ACCEL_FAULT_VERIFY: consecutive good checks */
 
 /**
- * Cảm biến dùng được cho đánh thức rung / nghiêng và nhận cua: bật, khởi tạo
- * xong, không lỗi và đã qua kiểm tra lại. Lỗi thì chỉ còn chân ACC / GPS.
+ * Sensor usable for shake / tilt wake and turn detection: enabled, initialized,
+ * no fault, and re-check passed. On fault only the ACC pin / GPS remain.
  */
 static int AccelUsable(void)
 {
     return CFG_GetAccelEnabled() && LIS3DSH_IsReady() && s_accelFault == ACCEL_FAULT_NONE;
 }
 
-/** Đang ngủ: đọc cảm biến lỗi; ACCEL_FAIL_MAX lần liên tiếp thì bỏ rung / nghiêng, chỉ thức bằng ACC */
+/** While asleep: sensor read failed; after ACCEL_FAIL_MAX consecutive failures drop shake / tilt, wake by ACC only */
 static void AccelSleepFail(const char *what)
 {
     if (++s_sleepAccelFailCnt < ACCEL_FAIL_MAX) return;
@@ -1613,7 +1612,7 @@ static void AccelFault(int fault)
     HAL_LOG("[ACCEL/HEALTH] FAULT #%d: %s -> re-init", s_accelFaultCount, s_accelFaultName[fault]);
 }
 
-/** Khởi tạo lại LIS3DSH; @return 0 nếu thành công */
+/** Re-init LIS3DSH; @return 0 on success */
 static int AccelReinit(void)
 {
     AccelHealthReset();
@@ -1623,8 +1622,8 @@ static int AccelReinit(void)
         return -1;
     }
     s_accelReinitCount++;
-    /* Chip trả lời I2C chưa chắc dữ liệu đúng (đứng yên / |g| sai vẫn khởi tạo được):
-     * chưa dùng cho đến khi kiểm tra định kỳ xác nhận lại */
+    /* Chip answering I2C does not prove the data is correct (stuck / wrong |g| can still init):
+     * do not use it until the periodic check confirms it again */
     s_accelFault = (ACCEL_HEALTH_SEC > 0) ? ACCEL_FAULT_VERIFY : ACCEL_FAULT_NONE;
     s_accelVerifyCnt = 0;
     s_turnLevel = 0;
@@ -1632,24 +1631,24 @@ static int AccelReinit(void)
     HAL_LOG("[ACCEL/HEALTH] re-init OK (#%d)%s", s_accelReinitCount,
             (s_accelFault == ACCEL_FAULT_VERIFY) ? ", verify before use" : "");
     AccelSelfTestRun("re-init");
-    MotionWakeSetup(); /* cảm biến không có lúc khởi động mà nay mới nhận */
+    MotionWakeSetup(); /* sensor was absent at boot and is only detected now */
     return 0;
 }
 
 /**
- * Chạy mỗi vòng nasa_reporter lúc thức (không chạy khi đang thử độ nhạy vì
- * SM1 đang nạp). Mỗi ACCEL_HEALTH_SEC: đọc WHO_AM_I, CTRL_REG4, một mẫu XYZ.
- *  - lỗi I2C / sai ID ACCEL_FAIL_MAX lần liên tiếp, hoặc mất cấu hình -> khởi tạo lại;
- *  - X/Y/Z thô y hệt ACCEL_STUCK_MAX lần (cảm biến thật luôn có nhiễu vài LSB),
- *    hoặc |g| ngoài [ACCEL_G_MIN_MG, ACCEL_G_MAX_MG] ACCEL_BAD_G_MAX lần -> khởi tạo lại;
- *  - không có cảm biến: thử khởi tạo lại mỗi ACCEL_REINIT_SEC.
+ * Runs every nasa_reporter loop while awake (not while sensitivity is being tested because
+ * SM1 is loaded). Every ACCEL_HEALTH_SEC: read WHO_AM_I, CTRL_REG4, one XYZ sample.
+ *  - I2C error / wrong ID ACCEL_FAIL_MAX times in a row, or configuration lost -> re-init;
+ *  - raw X/Y/Z identical ACCEL_STUCK_MAX times (a real sensor always has a few LSB of noise),
+ *    or |g| outside [ACCEL_G_MIN_MG, ACCEL_G_MAX_MG] ACCEL_BAD_G_MAX times -> re-init;
+ *  - no sensor: retry init every ACCEL_REINIT_SEC.
  */
 static void AccelHealthPoll(void)
 {
     uint32_t now = GetTickNow();
     Lis3dshCheck_t c;
     int rc, k, fault = ACCEL_FAULT_NONE;
-    int moved = 0; /* có mẫu trước và mẫu này khác: dữ liệu không đứng yên */
+    int moved = 0; /* previous sample exists and this sample differs: data is not stuck */
     double g2;
 
     if (s_accelPowerReq) {
@@ -1669,7 +1668,7 @@ static void AccelHealthPoll(void)
             return;
         }
     }
-    if (!CFG_GetAccelEnabled()) return; /* tắt bằng na,43,off: không kiểm tra, không thử khởi tạo lại */
+    if (!CFG_GetAccelEnabled()) return; /* disabled with na,43,off: no checks, no re-init attempts */
     if (ACCEL_HEALTH_SEC <= 0 || NASA_IsSleeping()) return;
     if (!LIS3DSH_IsReady()) {
         s_accelFault = ACCEL_FAULT_ABSENT;
@@ -1717,7 +1716,7 @@ static void AccelHealthPoll(void)
         if (s_accelStuckCnt >= ACCEL_STUCK_MAX) fault = ACCEL_FAULT_STUCK;
         else if (s_accelBadGCnt >= ACCEL_BAD_G_MAX) fault = ACCEL_FAULT_GRAVITY;
 
-        /* Đang lỗi / chờ kiểm tra lại: đủ ACCEL_VERIFY_OK lần tốt liên tiếp thì dùng lại */
+        /* Faulted / waiting for re-check: after ACCEL_VERIFY_OK consecutive good checks, use again */
         if (s_accelFault != ACCEL_FAULT_NONE && fault == ACCEL_FAULT_NONE) {
             if (moved && s_accelBadGCnt == 0) {
                 if (++s_accelVerifyCnt >= ACCEL_VERIFY_OK) {
@@ -1775,7 +1774,7 @@ static void TurnSetLevel(int level, double speedKph)
 {
     static const char *const names[] = {"end", "turn", "sharp"};
     double v = speedKph / 3.6;
-    /* Tốc độ quay ước lượng: a_ngang / v (rad/s -> độ/s) */
+    /* Estimated yaw rate: a_lateral / v (rad/s -> deg/s) */
     double yawDps = (v > 0.5) ? ((double)s_turnLatMg * 9.80665 / 1000.0) / v * 57.2958 : 0.0;
 
     s_turnLevel = level;
@@ -1785,16 +1784,16 @@ static void TurnSetLevel(int level, double speedKph)
 }
 
 /**
- * Xác nhận vào cua bằng gia tốc ngang, chạy mỗi vòng nasa_reporter (~1 s) lúc thức.
+ * Confirm a turn from lateral acceleration, runs every nasa_reporter loop (~1 s) while awake.
  *
- * Không biết hướng lắp cảm biến, nên:
- *  - trọng lực ước lượng bằng lọc thông thấp véc-tơ gia tốc (nhanh khi xe đứng,
- *    rất chậm khi chạy, đóng băng khi đang cua);
- *  - gia tốc ngang = phần vuông góc trọng lực (bỏ xóc lên xuống), trừ phần dọc
- *    tính từ thay đổi vận tốc GPS (tăng / giảm tốc);
- *  - mỗi lần đo là trung bình FIFO ~1 s nên rung mặt đường đã được lọc.
- * Mức mới phải giữ ACCEL_TURN_CONFIRM_SEC (vào) / ACCEL_TURN_RELEASE_SEC (ra)
- * giây liên tiếp; ngưỡng ra thấp hơn ngưỡng vào (trễ 30%).
+ * Sensor mounting orientation is unknown, so:
+ *  - gravity is estimated with a low-pass filter of the acceleration vector (fast when stopped,
+ *    very slow when moving, frozen while turning);
+ *  - lateral acceleration = the component perpendicular to gravity (vertical bumps removed), minus the longitudinal
+ *    part computed from GPS speed change (accel / brake);
+ *  - each measurement is a FIFO average over ~1 s, so road vibration is already filtered.
+ * The new level must hold for ACCEL_TURN_CONFIRM_SEC (enter) / ACCEL_TURN_RELEASE_SEC (exit)
+ * consecutive seconds; the exit threshold is lower than the enter threshold (30% hysteresis).
  */
 static void TurnPoll(void)
 {
@@ -1809,7 +1808,7 @@ static void TurnPoll(void)
         s_turnPending = 0;
         return;
     }
-    if (LIS3DSH_ReadAvgXYZ(a, &n) != 0 || n < 5) return; /* lần đầu chỉ bật FIFO */
+    if (LIS3DSH_ReadAvgXYZ(a, &n) != 0 || n < 5) return; /* first call only enables the FIFO */
 
     GPS_Snapshot(&gps);
     speed = gps.valid ? gps.speedKph : 0.0;
@@ -1837,16 +1836,16 @@ static void TurnPoll(void)
 
     gn = sqrt((double)s_gravEst[0] * s_gravEst[0] + (double)s_gravEst[1] * s_gravEst[1] +
               (double)s_gravEst[2] * s_gravEst[2]);
-    if (gn < 500.0) return; /* chưa ước lượng được trọng lực */
+    if (gn < 500.0) return; /* gravity not estimated yet */
     dot = ((double)a[0] * s_gravEst[0] + (double)a[1] * s_gravEst[1] + (double)a[2] * s_gravEst[2]) / gn;
-    h2 = (double)a[0] * a[0] + (double)a[1] * a[1] + (double)a[2] * a[2] - dot * dot; /* |phần nằm ngang|^2 */
+    h2 = (double)a[0] * a[0] + (double)a[1] * a[1] + (double)a[2] * a[2] - dot * dot; /* |horizontal component|^2 */
     lat2 = h2 - (double)s_turnLongMg * s_turnLongMg;
     s_turnLatMg = (lat2 > 0.0) ? (int)sqrt(lat2) : 0;
 
     thrTurn = (s_turnLevel >= 1) ? ACCEL_TURN_MG * 7 / 10 : ACCEL_TURN_MG;
     thrSharp = (s_turnLevel >= 2) ? ACCEL_TURN_SHARP_MG * 7 / 10 : ACCEL_TURN_SHARP_MG;
     level = 0;
-    /* Gia tốc dọc lớn hơn ngang = đang phanh / tăng tốc, không tính là cua */
+    /* Longitudinal acceleration greater than lateral = braking / accelerating, not a turn */
     if (speed >= HEADING_MIN_SPEED_KPH && s_turnLatMg > s_turnLongMg) {
         if (s_turnLatMg >= thrSharp) level = 2;
         else if (s_turnLatMg >= thrTurn) level = 1;
@@ -1861,12 +1860,12 @@ static void TurnPoll(void)
     }
 }
 
-/** Dây ACC báo tắt và tin được (accMode 1, hoặc 2 đã từng thấy dây bật) */
+/** ACC wire reports off and is trusted (accMode 1, or 2 and the wire has been seen on) */
 static int WireAccOffTrusted(void)
 {
     int mode = CFG_GetAccMode();
 
-    if (s_accRaw != 0) return 0; /* bật hoặc chưa đọc được chân */
+    if (s_accRaw != 0) return 0; /* on, or pin not read yet */
     return (mode == 1 || (mode == 2 && s_accWireSeenOn)) ? 1 : 0;
 }
 
@@ -1881,7 +1880,7 @@ static double DistanceM(double lat1, double lon1, double lat2, double lon2)
     return 6371000.0 * 2.0 * asin(sqrt(a));
 }
 
-/** SMS cảnh báo xe bị dời khi tắt ACC tới số chủ xe 1, 2 (lệnh 17, 18) */
+/** Warning SMS that the vehicle moved with ACC off, to owner numbers 1 and 2 (commands 17, 18) */
 static void NoAccMoveSms(const GpsSnapshot_t *gps, int distM)
 {
     char msg[160];
@@ -1918,9 +1917,9 @@ static void NoAccMoveReset(void)
 }
 
 /**
- * Xe di chuyển khi tắt ACC (bị đẩy / kéo / chở), gọi mỗi vòng lúc thức. Lúc dây
- * ACC tắt, FilterMovingStatus coi xe đứng yên bất kể vận tốc, nên ở đây xét
- * thẳng vận tốc GPS (fix thật) và quãng dời khỏi chỗ đỗ.
+ * Vehicle moving with ACC off (pushed / towed / carried), called every awake loop. When the ACC
+ * wire is off, FilterMovingStatus treats the vehicle as stationary regardless of speed, so this
+ * checks GPS speed (real fix) and displacement from the park location directly.
  */
 static void NoAccMovePoll(void)
 {
@@ -1939,7 +1938,7 @@ static void NoAccMovePoll(void)
     fresh = (gps.valid && gps.source == GPS_SRC_GNSS && (gps.lat != 0.0 || gps.lon != 0.0));
     fast = (fresh && gps.speedKph > thresh) ? 1 : 0;
 
-    /* Chỗ đỗ: fix thật lúc đứng yên; chưa có thì tạm lấy vị trí GNSS cuối đã lưu */
+    /* Park location: real fix while stationary; if none yet, temporarily use the last saved GNSS position */
     if (!s_naActive && !s_naRefFresh && fresh && !fast) {
         s_naRefLat = gps.lat;
         s_naRefLon = gps.lon;
@@ -1966,7 +1965,7 @@ static void NoAccMovePoll(void)
             distM = (int)DistanceM(s_naRefLat, s_naRefLon, gps.lat, gps.lon);
             if ((now - s_naSpeedTick) < confirm || distM < NOACC_MOVE_MIN_DIST_M) return;
         } else if ((now - s_naSpeedTick) < 3u * confirm) {
-            return; /* không biết chỗ đỗ: chỉ tin vận tốc, chờ lâu hơn */
+            return; /* park location unknown: trust speed only, wait longer */
         }
         s_naActive = 1;
         s_naStopTick = 0;
@@ -1979,7 +1978,7 @@ static void NoAccMovePoll(void)
         return;
     }
 
-    /* Đang cảnh báo: đứng yên (hoặc mất fix) đủ lâu thì hết; chỗ đỗ mới lấy lại từ đầu */
+    /* Warning active: stationary (or fix lost) long enough ends it; the new park location is taken from scratch */
     if (fast) {
         s_naStopTick = 0;
         return;
@@ -2005,13 +2004,13 @@ int NASA_IsPeriodicWake(void)
     return (s_pwrState == PWR_AWAKE && s_periodicWake) ? 1 : 0;
 }
 
-// Xử lý logic chính của NASA
+// Main NASA logic
 void NASA_RunStep(void)
 {
     static uint32_t s_lastCfgFlushTick = 0;
     uint32_t nowFlush = GetTickNow();
 
-    /* Ngủ sâu: chỉ đọc ACC / cảm biến gia tốc, không chạy gì khác */
+    /* Deep sleep: only read ACC / accelerometer, do nothing else */
     if (s_pwrState == PWR_SLEEP) {
         SleepDeepStep();
         return;
@@ -2020,7 +2019,7 @@ void NASA_RunStep(void)
     NASA_FeedWatchdog();
     DailyRolloverPoll();
     SleepPoll();
-    if (NASA_IsSleeping()) return; /* vừa vào ngủ: vòng sau chạy SleepDeepStep */
+    if (NASA_IsSleeping()) return; /* just entered sleep: next loop runs SleepDeepStep */
     NoAccMovePoll();
     AccelHealthPoll();
     AccelLogPoll();
@@ -2057,7 +2056,7 @@ void NASA_RunStep(void)
                 CheckNetworkDisconnTimeout();
                 HAL_OS_TaskSleep(HAL_TICKS_PER_SEC);
                 SleepPoll();
-                if (NASA_IsSleeping()) break; /* vào ngủ sâu: không thử kết nối nữa */
+                if (NASA_IsSleeping()) break; /* entered deep sleep: stop trying to connect */
                 NoAccMovePoll();
                 OfflineSample();
             }
@@ -2066,45 +2065,45 @@ void NASA_RunStep(void)
         break;
     }
 }
-// Xử lý set ACC
+// Set ACC
 void NASA_SetAcc(int accVal)
 {
     s_accRaw = accVal ? 1 : 0;
     if (accVal) s_accWireSeenOn = 1;
 }
-// Kiểm tra phiên làm việc
+// Check session
 int NASA_IsSessionActive(void)
 {
     return (s_loginAcked && (s_nasaState == STATE_LOGIN || s_nasaState == STATE_TRACKING)) ? 1 : 0;
 }
 
-// Yêu cầu gửi bản tin ngay lập tức
+// Request immediate message send
 void NASA_RequestImmediate(int msgType)
 {
     s_immediateMsgType = (msgType == 7) ? 7 : 2;
     s_trackingImmediateSend = 1;
 }
 
-// Yêu cầu phát lại
+// Request replay
 void NASA_RequestReplay(const char *fromDt, const char *toDt)
 {
     (void)fromDt;
     (void)toDt;
     s_requestReplayAll = 1;
 }
-// Xóa dữ liệu backup
+// Clear backup data
 void NASA_ClearBackup(void)
 {
     Backup_Clear();
 }
 
-// Xóa tất cả dữ liệu
+// Clear all data
 void NASA_ClearAllData(void)
 {
     Backup_Clear();
     GPS_ResetOdometer();
 }
-// Xử lý đăng nhập
+// Handle login
 void NASA_DriverLogin(void)
 {
     char dt[40] = {0};
@@ -2120,7 +2119,7 @@ void NASA_DriverLogin(void)
     NASA_WorkSendEvent(&evt);
 }
 
-// Xử lý đăng xuất
+// Handle logout
 void NASA_DriverLogout(void)
 {
     char dt[40] = {0};

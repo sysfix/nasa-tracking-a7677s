@@ -2,10 +2,10 @@
  * @file    hal_log.h
  * @brief   HAL - Logging / Debug API Contract
  *
- * App layer chi goi HAL_LOG(...). Implementation thuc te nam trong
- * port/<chip>/port_log.c (sAPI_Debug) hoac bat ky backend nao khac.
+ * The app layer calls only HAL_LOG(...). The actual implementation lives in
+ * port/<chip>/port_log.c (sAPI_Debug) or any other backend.
  *
- * Quy tac: KHONG include simcom_api.h o day -- chi stdarg.h.
+ * Rule: do NOT include simcom_api.h here -- only stdarg.h.
  */
 #ifndef HAL_LOG_H
 #define HAL_LOG_H
@@ -17,21 +17,21 @@ extern "C" {
 #endif
 
 /**
- * @brief  In chuoi debug. Prototype giong printf.
+ * @brief  Print a debug string. Prototype matches printf.
  * @param  fmt  Format string
- * @param  ...  Tham so format
+ * @param  ...  Format arguments
  */
 void HAL_LOG_Print(const char *fmt, ...);
 
 /**
- * @brief  Bat (1) / tat (0) chep log ra cong COM ao USB (lenh debug,1).
- *         Chi giu trong RAM, khoi dong lai la tat. @return 0 = OK, -1 = loi
+ * @brief  Enable (1) / disable (0) mirroring logs to the USB virtual COM port (debug,1 command).
+ *         Kept in RAM only; a reboot turns it off. @return 0 = OK, -1 = error
  */
 int  HAL_LOG_SetUsbMirror(int on);
-/** @return 1 neu dang chep log ra USB */
+/** @return 1 if logs are currently mirrored to USB */
 int  HAL_LOG_GetUsbMirror(void);
 
-/** Macro tien loi -- dung thay sAPI_Debug trong toan bo app_*.c */
+/** Convenience macro -- use instead of sAPI_Debug throughout app_*.c */
 #define HAL_LOG(...)  HAL_LOG_Print(__VA_ARGS__)
 
 #ifdef __cplusplus

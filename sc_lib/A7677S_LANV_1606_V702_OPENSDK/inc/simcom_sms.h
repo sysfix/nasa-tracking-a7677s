@@ -499,14 +499,14 @@ SC_SMSReturnCode sAPI_SmsDecodePdu(char *pduText, char * outAddr, int * outTextL
 
 
 /**
- * @brief text转pdu
- * @param[in]  {char} *destAddr 电话号码
- * @param[in]  {char} *contentText 短信内容
- * @param[in]  {int} contentLen 短信内容的长度
- * @param[in]  {char *} pduText pdu数据的最大长度
- * @param[out]  {int *} pduLen 转换后的pdu数据的实际长度
- * @param[in]  {SmsHeaderInfo} *header 长短信的信息结构体  
- * @return {*} 执行结果 0 成功  others 失败
+ * @brief Convert text to PDU
+ * @param[in]  {char} *destAddr Phone number
+ * @param[in]  {char} *contentText SMS content
+ * @param[in]  {int} contentLen Length of the SMS content
+ * @param[in]  {char *} pduText Maximum length of the PDU data
+ * @param[out]  {int *} pduLen Actual length of the converted PDU data
+ * @param[in]  {SmsHeaderInfo} *header Long-SMS information structure
+ * @return {*} Result: 0 success, others failure
  */
 /****************************************************************************
 * FUNCTION
@@ -517,8 +517,8 @@ SC_SMSReturnCode sAPI_SmsDecodePdu(char *pduText, char * outAddr, int * outTextL
 *
 * PARAMETERS
 * @param[in]  {char} *destAddr phone number
-* @param[in]  {char *} *contentText 短信内容
-* @param[in]  {int} contentLen 短信内容的长度
+* @param[in]  {char *} *contentText SMS content
+* @param[in]  {int} contentLen Length of the SMS content
 * @param[out]  {int *} outTextLen Converted text data
 * @param[out]  {char *} outText The converted text data length
 *

@@ -13,7 +13,7 @@ def make_new_package_path(package_path):
     except Exception as error:
         del_list = os.listdir(NEW_Package_path)
         for file in del_list:
-            os.remove(os.path.join(NEW_Package_path,file)) # dùng để xóa file, os.rmdir() dùng để xóa thư mục
+            os.remove(os.path.join(NEW_Package_path,file)) # used to delete files; os.rmdir() is used to delete directories
         
     try:
         print("copy package file to new directory")
@@ -137,7 +137,7 @@ try:
 except Exception as error:
     print("Folder target is exist")
 
-NEW_Package_path = os.path.join(top_path, 'target', 'A7677S_'+module_name) # tạo thư mục mới
+NEW_Package_path = os.path.join(top_path, 'target', 'A7677S_'+module_name) # create a new directory
 make_new_package_path(OLD_Package_Path)
 get_dependence(OLD_Package_Path)
 update_json_progress(os.path.join(OUT_Package_Path,'dependence'))

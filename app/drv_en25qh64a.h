@@ -4,20 +4,20 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Thông số phần cứng EN25QH64A (64 Mbit / 8 MByte) */
+/* EN25QH64A hardware parameters (64 Mbit / 8 MByte) */
 #define EN25_FLASH_SIZE         (8 * 1024 * 1024)  /* 8 MBytes */
 #define EN25_TOTAL_SECTORS      2048               /* 2048 Sectors x 4KB */
 #define EN25_SECTOR_SIZE        4096               /* 4 KB / Sector */
 #define EN25_PAGE_SIZE          256                /* 256 Bytes / Page */
 #define EN25_BLOCK_SIZE         65536              /* 64 KB / Block */
 
-/* ID Nhà sản xuất & Thiết bị EN25QH64A / Winbond W25Q64JVSSIQ */
+/* Manufacturer & device IDs for EN25QH64A / Winbond W25Q64JVSSIQ */
 #define EN25_MFR_ID             0x1C               /* EON Flash */
 #define WINBOND_MFR_ID          0xEF               /* Winbond Serial Flash */
 #define FLASH_DEV_ID_W25Q64     0x4017             /* Winbond W25Q64JV Device ID */
 #define FLASH_DEV_ID_EN25Q64    0x7017             /* EN25QH64A Device ID */
 
-/* Tập lệnh SPI NOR Flash */
+/* SPI NOR Flash command set */
 #define EN25_CMD_WRITE_ENABLE   0x06
 #define EN25_CMD_WRITE_DISABLE  0x04
 #define EN25_CMD_READ_STATUS1   0x05
@@ -34,7 +34,7 @@
 #define EN25_SR1_WIP_BIT        (1 << 0)           /* Write In Progress */
 #define EN25_SR1_WEL_BIT        (1 << 1)           /* Write Enable Latch */
 
-/* API Driver */
+/* Driver API */
 int EN25_Init(void);
 int EN25_IsReady(void);
 int EN25_ReadID(uint8_t *mfrId, uint16_t *devId);

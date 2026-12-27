@@ -1,6 +1,6 @@
 /**
  * @file app_lxlt_rules.c
- * @brief Logic quy tắc Lái xe liên tục LXLT / Phiên làm việc (Bản tin !NASA,5) -- Pure C Implementation
+ * @brief LXLT (continuous driving time) / work-session rule logic (message !NASA,5) -- Pure C Implementation
  */
 #include "app_lxlt_rules.h"
 #include "app_utils.h"
@@ -12,31 +12,31 @@ void LxltRules_Init(LxltState_t *state)
     if (!state) return;
     memset(state, 0, sizeof(*state));
 }
-// Reset đếm số km và thời gian
+// Reset km and time counters
 void LxltRules_ResetDailyCount(LxltState_t *state, double oldTotalKm)
 {
     if (!state) return;
     state->driveMinToday       = 0;
     state->driveAccumSecToday  = 0;
     state->lxltOver4hCount     = 0;
-    /* Km ngày về 0 cùng lúc: dời mốc đầu phiên theo km ngày cũ để quãng đường
-     * phiên (km ngày - mốc) giữ nguyên phần đã chạy trước 0 giờ. Trước đây đặt
-     * mốc = 0 nên phiên chạy qua 0 giờ bị tính lại từ 0 */
+    /* Daily km returns to 0 at the same time: shift the session start mark by the old daily km so the
+     * session distance (daily km - mark) keeps the portion already driven before midnight. Previously the
+     * mark was set to 0 so a session crossing midnight was recounted from 0 */
     if (oldTotalKm > 0.0) state->workOdomStartKm -= oldTotalKm;
 }
-// Xử lý đếm số km và thời gian 
+// Count km and time
 int LxltRules_WorkLxltMinutes(const LxltState_t *state, uint32_t nowTick, uint32_t ticksPerSec)
 {
     uint32_t endTick;
 
     if (!state || state->workLoginTick == 0) return 0;
     if (ticksPerSec == 0) ticksPerSec = 1;
-    /* Phiên vừa kết thúc: tính tới lúc kết thúc để bản tin 5-3 báo đúng số phút */
+    /* Session just ended: count up to the end so message 5-3 reports the correct minutes */
     endTick = state->workActive ? nowTick : state->workEndTick;
     if (endTick < state->workLoginTick) return 0;
     return (int)((endTick - state->workLoginTick) / (ticksPerSec * 60u));
 }
-// Xử lý đếm số km
+// Count km
 int LxltRules_WorkLxltDistMeters(const LxltState_t *state, double currentTotalKm)
 {
     double deltaKm;
@@ -46,7 +46,7 @@ int LxltRules_WorkLxltDistMeters(const LxltState_t *state, double currentTotalKm
     return (int)(deltaKm * 1000.0 + 0.5);
 }
 
-// Xử lý đếm thời gian 
+// Count time
 void LxltRules_WorkAccumDriveTime(LxltState_t *state, uint32_t nowTick, uint32_t ticksPerSec)
 {
     uint32_t elapsedSec;
@@ -69,7 +69,7 @@ void LxltRules_WorkAccumDriveTime(LxltState_t *state, uint32_t nowTick, uint32_t
     state->driveMinToday = (int)(state->driveAccumSecToday / 60u);
 }
 
-// Xử lý bắt đầu phiên làm việc
+// Start work session
 void LxltRules_StartSession(LxltState_t *state, const char *dateTime, double lat, double lon,
                              double totalKm, uint32_t nowTick, int continuous, LxltEvent_t *outEvent)
 {
@@ -100,7 +100,7 @@ void LxltRules_StartSession(LxltState_t *state, const char *dateTime, double lat
         if (dateTime) strncpy(outEvent->dateTime, dateTime, sizeof(outEvent->dateTime) - 1);
     }
 }
-// Xử lý kết thúc phiên làm việc
+// End work session
 void LxltRules_EndSession(LxltState_t *state, const char *dateTime, double lat, double lon,
                            uint32_t nowTick, uint32_t ticksPerSec, LxltEvent_t *outEvent)
 {
@@ -119,8 +119,8 @@ void LxltRules_EndSession(LxltState_t *state, const char *dateTime, double lat, 
         if (dateTime) strncpy(outEvent->dateTime, dateTime, sizeof(outEvent->dateTime) - 1);
     }
 
-    /* Đang chờ xác nhận dừng: phiên kết thúc tại lúc xe bắt đầu dừng, thời gian
-     * chờ không tính là thời gian lái */
+    /* Waiting to confirm a stop: the session ends at the moment the vehicle started stopping; the wait
+     * time is not counted as driving time */
     if (state->workStopPending && state->workStopStartTick != 0 &&
         nowTick >= state->workStopStartTick) {
         uint32_t waitSec = (nowTick - state->workStopStartTick) / ticksPerSec;
@@ -141,7 +141,7 @@ void LxltRules_EndSession(LxltState_t *state, const char *dateTime, double lat, 
     state->workEndTick     = endTick;
     state->lxltCounted4h   = 0;
 }
-// Xử lý quy tắc Lái xe liên tục LXLT / Phiên làm việc
+// LXLT (continuous driving time) / work-session rules
 int LxltRules_Process(LxltState_t *state, const GpsSnapshot_t *gps,
                       int isMoving, uint32_t nowTick, uint32_t ticksPerSec,
                       const char *dateTime, LxltEvent_t *outEvent)
@@ -181,11 +181,11 @@ int LxltRules_Process(LxltState_t *state, const GpsSnapshot_t *gps,
                 return 1;
             }
         } else {
-            /* Đang di chuyển: reset cờ pending */
+            /* Moving: reset the pending flag */
             state->workStopPending = 0;
         }
 
-        /* Gửi bản tin 5-2 định kỳ mỗi 60s */
+        /* Send periodic 5-2 every 60s */
         if (state->workActive && (nowTick - state->workLastReportTick) >=
             (uint32_t)WORK_PERIODIC_SEC * ticksPerSec) {
             state->workLastReportTick = nowTick;
@@ -196,7 +196,7 @@ int LxltRules_Process(LxltState_t *state, const GpsSnapshot_t *gps,
             return 1;
         }
     } else {
-        /* Cạnh dừng -> chạy: bắt đầu chuyến mới (5-1) */
+        /* Stopped -> moving edge: start a new trip (5-1) */
         if (isMoving && !state->workWasMoving) {
             LxltRules_StartSession(state, dateTime, lat, lon, totalKm, nowTick, 0, outEvent);
             state->workWasMoving = isMoving;
@@ -208,13 +208,13 @@ int LxltRules_Process(LxltState_t *state, const GpsSnapshot_t *gps,
     return 0;
 }
 
-// Xử lýchecksum và kết thúc
+// Checksum and end
 static void AppendChecksumAndEndLocal(char *out, size_t size, const char *payload)
 {
     uint32_t checksum = Buffer_GetChecksum((const uint8_t *)payload, (uint32_t)strlen(payload));
     (void)snprintf(out, size, "%s*%lu\r", payload, (unsigned long)checksum);
 }
-// Xử lý tạo chuỗi dữ liệu phiên làm việc   
+// Build work-session data string
 void BuildWorkFramePayload(char *out, size_t size, const char *msgId,
                             const char *dateTime, int msgType,
                             const char *driverName, const char *driverLicense,

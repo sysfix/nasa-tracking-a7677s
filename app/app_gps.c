@@ -1,14 +1,14 @@
 /**
  * @file app_gps.c
- * @brief Xử lý GPS / GNSS -- NASA Tracking
+ * @brief GPS / GNSS processing -- NASA Tracking
  *
- * GPS_Init() đăng ký GPS_OnUrcString() làm callback của HAL (HAL_GNSS_SetLineCallback);
- * gnss_task của port đưa mỗi dòng URC GNSS vào đó.
- * Dòng được đọc thành một mẫu (GnssSample_t) rồi ApplySample() cập nhật theo
- * thứ tự: lọc chạy / dừng / đỗ -> dữ liệu mới nhất -> odometer -> điểm neo khi
- * đứng yên -> log debug. Task khác đọc qua GPS_Snapshot().
+ * GPS_Init() registers GPS_OnUrcString() as the HAL callback (HAL_GNSS_SetLineCallback);
+ * the port gnss_task delivers each GNSS URC line there.
+ * The line is parsed into a sample (GnssSample_t), then ApplySample() updates in
+ * order: moving / stopped / parked filter -> latest data -> odometer -> stationary
+ * anchor -> debug log. Other tasks read via GPS_Snapshot().
  *
- * File này không include SDK: giờ / RTC qua HAL_GNSS_*, mutex qua HAL_OS_*.
+ * This file does not include the SDK: time / RTC via HAL_GNSS_*, mutex via HAL_OS_*.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -30,134 +30,134 @@
 #define EARTH_RADIUS_KM 6371.0
 #define GPS_MIN_SATS_FOR_FIX 5
 
-/* ============================== Trạng thái ================================ */
+/* ============================== State ===================================== */
 
-/* Dữ liệu GPS mới nhất -- bảo vệ bằng s_gpsDataMutex */
+/* Latest GPS data -- protected by s_gpsDataMutex */
 static HalMutexRef_t s_gpsDataMutex = NULL;
-static double   s_lastLat        = 0.0;  /* 0,0 = chưa có fix; khi đứng yên là điểm neo */
+static double   s_lastLat        = 0.0;  /* 0,0 = no fix yet; while stationary this is the anchor */
 static double   s_lastLon        = 0.0;
-static double   s_lastSpeedKph   = 0.0;  /* 0 khi không chạy */
-static double   s_lastHeadingDeg = 0.0;  /* chỉ cập nhật khi đang chạy */
-static int      s_lastSatellites = 0;    /* tổng mọi hệ vệ tinh */
-static double   s_lastHdop       = 0.0;  /* 0 = URC không báo HDOP */
-static int      s_satSys[4]      = {0};  /* số vệ tinh theo hệ GPS / GLONASS / GALILEO / BEIDOU */
-static uint32_t s_lastFixTick    = 0;    /* mẫu GNSS cuối có vị trí (kể cả < 5 vệ tinh) */
-static double   s_holdLat        = 0.0;  /* vị trí hợp lệ gần nhất, dùng khi mất GPS */
+static double   s_lastSpeedKph   = 0.0;  /* 0 when not moving */
+static double   s_lastHeadingDeg = 0.0;  /* updated only while moving */
+static int      s_lastSatellites = 0;    /* sum of all constellations */
+static double   s_lastHdop       = 0.0;  /* 0 = URC did not report HDOP */
+static int      s_satSys[4]      = {0};  /* satellite count by constellation GPS / GLONASS / GALILEO / BEIDOU */
+static uint32_t s_lastFixTick    = 0;    /* last GNSS sample with a position (including < 5 satellites) */
+static double   s_holdLat        = 0.0;  /* last valid position, used when GPS is lost */
 static double   s_holdLon        = 0.0;
-static uint32_t s_validFixTick   = 0;    /* tick của fix hợp lệ gần nhất, 0 = chưa có từ lúc bật */
+static uint32_t s_validFixTick   = 0;    /* tick of the last valid fix, 0 = none since boot */
 
-/* Vị trí LBS khi mất GPS (GPS_LbsPoll). Chỉ dùng khi mới hơn fix hợp lệ gần nhất */
+/* LBS position when GPS is lost (GPS_LbsPoll). Used only when newer than the last valid fix */
 static double   s_lbsLat         = 0.0;
 static double   s_lbsLon         = 0.0;
 static int      s_lbsAccM        = 0;
-static uint32_t s_lbsTick        = 0;    /* 0 = không có vị trí LBS */
+static uint32_t s_lbsTick        = 0;    /* 0 = no LBS position */
 
-/* Vị trí hợp lệ cuối lưu ra NASA_POS_FILE (PosPersistPoll) */
-#define POS_FILE_MAGIC_V1 0x504F5331u      /* "POS1": bản cũ, không có giờ lưu */
+/* Last valid position saved to NASA_POS_FILE (PosPersistPoll) */
+#define POS_FILE_MAGIC_V1 0x504F5331u      /* "POS1": old format, no save time */
 #define POS_FILE_MAGIC    0x504F5332u      /* "POS2" */
 typedef struct {
     uint32_t magic;
     double   lat;
     double   lon;
-    uint32_t checksum;   /* Buffer_GetChecksum các trường phía trên */
+    uint32_t checksum;   /* Buffer_GetChecksum of the fields above */
 } PosFileV1_t;
 typedef struct {
     uint32_t magic;
-    uint32_t savedSec;   /* giờ RTC lúc lưu (giây từ 2000), 0 = chưa có giờ */
+    uint32_t savedSec;   /* RTC time at save (seconds since 2000), 0 = no time yet */
     double   lat;
     double   lon;
-    uint32_t checksum;   /* Buffer_GetChecksum các trường phía trên */
+    uint32_t checksum;   /* Buffer_GetChecksum of the fields above */
 } PosFile_t;
 static double   s_posSavedLat      = 0.0;
 static double   s_posSavedLon      = 0.0;
 static uint32_t s_posSaveTick      = 0;
-static uint32_t s_posLoadedSec     = 0;    /* giờ lưu của bản ghi đọc lúc khởi động */
+static uint32_t s_posLoadedSec     = 0;    /* save time of the record read at boot */
 
-/* Giờ UTC từ GNSS */
+/* UTC time from GNSS */
 static HalDateTime_t s_lastGnssTime     = {0};
 static uint32_t      s_lastGnssTimeTick = 0;
 static int           s_hasGnssTime      = 0;
 
-/* Trạng thái chạy / dừng / đỗ (FilterMovingStatus) */
+/* Moving / stopped / parked state (FilterMovingStatus) */
 static int          s_isMovingNow      = 0;
 static int          s_isParkedNow      = 0;
-static int          s_isCoastingToPark = 0;  /* ACC đã tắt nhưng xe còn trôi */
-/* Dây ACC, từ task gpio_status. -1 = chưa đọc được chân lần nào: chưa biết thì không coi là ACC OFF */
+static int          s_isCoastingToPark = 0;  /* ACC is off but the vehicle is still coasting */
+/* ACC wire, from the gpio_status task. -1 = pin never read: if unknown, do not treat as ACC OFF */
 static volatile int s_accWireOn        = -1;
-/* Dây ACC từng báo ON từ lúc khởi động = xe có đấu dây (dùng cho accMode 2) */
+/* ACC wire has reported ON since boot = vehicle is wired (used for accMode 2) */
 static volatile int s_accWireSeenOn    = 0;
 
-/* Điểm neo khi đứng yên (ApplyStationaryAnchor) */
-static double s_anchorLat        = 0.0;  /* 0,0 = chưa neo */
+/* Stationary anchor (ApplyStationaryAnchor) */
+static double s_anchorLat        = 0.0;  /* 0,0 = not anchored yet */
 static double s_anchorLon        = 0.0;
-static double s_anchorSumLat     = 0.0;  /* tổng các mẫu đã gộp vào điểm neo */
+static double s_anchorSumLat     = 0.0;  /* sum of samples merged into the anchor */
 static double s_anchorSumLon     = 0.0;
-static int    s_anchorN          = 0;    /* số mẫu trong điểm neo */
-static int    s_anchorGood       = 0;    /* 1 = điểm neo dựa trên mẫu HDOP tốt */
-static int    s_anchorRejectRun  = 0;    /* số mẫu tốt liên tiếp bị loại vì xa trung bình */
-/* Mẫu vừa áp có vận tốc > ngưỡng (FilterMovingStatus). Mẫu này không gộp vào
- * điểm neo: xe đang lăn bánh (chưa xác nhận chạy) hoặc nhiễu, để điểm neo không
- * bị kéo theo xe làm chậm xác nhận chạy theo quãng dời */
+static int    s_anchorN          = 0;    /* sample count in the anchor */
+static int    s_anchorGood       = 0;    /* 1 = anchor is based on good-HDOP samples */
+static int    s_anchorRejectRun  = 0;    /* consecutive good samples rejected for being far from the average */
+/* The sample just applied has speed > threshold (FilterMovingStatus). This sample is not merged into
+ * the anchor: the vehicle is rolling (moving not yet confirmed) or it is noise, so the anchor is not
+ * dragged with the vehicle and delay displacement-based moving confirmation */
 static int    s_sampleAboveThresh = 0;
 
 /* Odometer (UpdateOdometer) */
 static double   s_totalKm          = 0.0;
-static double   s_prevLat          = 0.0;  /* điểm tham chiếu, 0,0 = chưa có */
+static double   s_prevLat          = 0.0;  /* reference point, 0,0 = none yet */
 static double   s_prevLon          = 0.0;
 static uint32_t s_prevOdomTick     = 0;
-static uint32_t s_gpsLossStartTick = 0;    /* 0 = đang có GPS */
-static int      s_odomRefDropped   = 0;    /* đã bỏ điểm tham chiếu trong lần mất GPS này */
+static uint32_t s_gpsLossStartTick = 0;    /* 0 = GPS currently available */
+static int      s_odomRefDropped   = 0;    /* reference point already dropped during this GPS loss */
 
-/* Lưu km ngày vào NASA_ODOM_FILE để khởi động lại (mất nguồn, reset theo lịch
- * cmd 32) không làm km ngày về 0. Đọc / ghi khi giữ s_gpsDataMutex. */
-#define ODOM_FILE_MAGIC_V1 0x4F444F31u     /* "ODO1": bản cũ, chỉ có km */
-#define ODOM_FILE_MAGIC    0x4F444F32u     /* "ODO2": km + vị trí + giờ lưu */
+/* Save daily km to NASA_ODOM_FILE so a reboot (power loss, scheduled reset
+ * cmd 32) does not zero daily km. Read / write while holding s_gpsDataMutex. */
+#define ODOM_FILE_MAGIC_V1 0x4F444F31u     /* "ODO1": old format, km only */
+#define ODOM_FILE_MAGIC    0x4F444F32u     /* "ODO2": km + position + save time */
 typedef struct {
     uint32_t magic;
-    int32_t  mday;       /* ngày (RTC) lúc lưu, 0 = chưa có giờ */
+    int32_t  mday;       /* date (RTC) at save, 0 = no time yet */
     double   totalKm;
-    uint32_t checksum;   /* Buffer_GetChecksum các trường phía trên */
+    uint32_t checksum;   /* Buffer_GetChecksum of the fields above */
 } OdomFileV1_t;
-/* Lưu kèm vị trí ứng với km này và giờ lưu: khởi động lại giữa đường thì nối
- * quãng từ vị trí đã lưu tới fix đầu tiên (BootBridgeOdometer), không mất đoạn
- * chạy chưa kịp lưu và đoạn chạy trong lúc khởi động lại. */
+/* Also save the position matching this km and the save time: a reboot mid-route then bridges
+ * the stretch from the saved position to the first fix (BootBridgeOdometer), so the unsaved
+ * driving stretch and the stretch during reboot are not lost. */
 typedef struct {
     uint32_t magic;
-    int32_t  mday;       /* ngày (RTC) lúc lưu dạng YYYYMMDD (bản thử đầu: chỉ ngày 1..31), 0 = chưa có giờ */
+    int32_t  mday;       /* date (RTC) at save as YYYYMMDD (first trial: day-of-month 1..31 only), 0 = no time yet */
     double   totalKm;
-    double   lat;       /* vị trí hợp lệ lúc lưu, 0,0 = chưa có */
+    double   lat;       /* valid position at save, 0,0 = none yet */
     double   lon;
-    uint32_t savedSec;   /* giờ RTC lúc lưu (giây từ 2000), 0 = chưa có giờ */
-    uint32_t checksum;   /* Buffer_GetChecksum các trường phía trên */
+    uint32_t savedSec;   /* RTC time at save (seconds since 2000), 0 = no time yet */
+    uint32_t checksum;   /* Buffer_GetChecksum of the fields above */
 } OdomFile_t;
 static double   s_odomSavedKm      = 0.0;
-static uint32_t s_odomSaveTick     = 0;    /* 0 = chưa lưu lần nào từ lúc bật */
+static uint32_t s_odomSaveTick     = 0;    /* 0 = never saved since boot */
 static int      s_odomSaveWasMoving = 0;
-/* Điểm nối km sau khởi động lại (đọc từ NASA_ODOM_FILE), xử lý ở fix đầu tiên */
+/* Km bridge point after reboot (read from NASA_ODOM_FILE), handled at the first fix */
 static int      s_bootBridgePending = 0;
 static double   s_bootBridgeLat     = 0.0;
 static double   s_bootBridgeLon     = 0.0;
 static uint32_t s_bootBridgeSec     = 0;
 
-/* Debug: tick lúc yêu cầu AGPS, để đo thời gian có fix sau AGPS; 0 = không đo */
+/* Debug: tick when AGPS was requested, to measure time-to-fix after AGPS; 0 = not measuring */
 static uint32_t s_agpsReqTick = 0;
 
-/** Một mẫu GNSS đã đọc từ URC, chưa áp vào trạng thái */
+/** One GNSS sample parsed from a URC, not yet applied to state */
 typedef struct {
-    double lat;          /* độ thập phân, + = Bắc */
-    double lon;          /* độ thập phân, + = Đông */
+    double lat;          /* decimal degrees, + = North */
+    double lon;          /* decimal degrees, + = East */
     double speedKph;
     double headingDeg;
-    double hdop;         /* 0 = không có */
-    int    satellites;   /* tổng mọi hệ */
-    int    satSys[4];    /* theo hệ, 0 nếu URC không tách */
+    double hdop;         /* 0 = none */
+    int    satellites;   /* sum of all constellations */
+    int    satSys[4];    /* by constellation, 0 if the URC does not split them */
 } GnssSample_t;
 
-/* ============================== Giờ GNSS ================================== */
+/* ============================== GNSS time ================================= */
 
 /**
- * Đặt RTC từ giờ GNSS (giờ Việt Nam): RTC chưa có giờ thì đặt ngay; RTC đã có
- * giờ thì chỉ sửa khi đang có fix (giờ vệ tinh tin được) và lệch > RTC_MAX_DRIFT_SEC.
+ * Set the RTC from GNSS time (Vietnam time): if the RTC has no time, set it immediately; if the RTC
+ * already has time, correct it only while there is a fix (satellite time is trusted) and drift > RTC_MAX_DRIFT_SEC.
  */
 static void MaybeSyncRtcFromGnss(const HalDateTime_t *utc)
 {
@@ -175,7 +175,7 @@ static void MaybeSyncRtcFromGnss(const HalDateTime_t *utc)
     (void)UTIL_CorrectRtc(&local, "GNSS");
 }
 
-/** Lưu giờ UTC từ URC và đồng bộ RTC nếu cần */
+/** Store UTC time from the URC and sync the RTC if needed */
 static void StoreGnssUtcTime(const HalDateTime_t *utc)
 {
     if (utc == NULL || utc->tm_year < 2020 || utc->tm_year > 2100) return;
@@ -188,8 +188,8 @@ static void StoreGnssUtcTime(const HalDateTime_t *utc)
 }
 
 /**
- * @brief Ngày giờ địa phương (UTC+7) từ giờ GNSS mới nhất, cộng thời gian đã trôi.
- * @return 1 nếu thành công, 0 nếu chưa có giờ GNSS hợp lệ.
+ * @brief Local datetime (UTC+7) from the latest GNSS time, plus elapsed time.
+ * @return 1 on success, 0 if there is no valid GNSS time yet.
  */
 int GPS_FormatLocalDateTime(char *dateTime, uint32_t dateTimeSize)
 {
@@ -217,9 +217,9 @@ int GPS_FormatLocalDateTime(char *dateTime, uint32_t dateTimeSize)
     return 1;
 }
 
-/* ============================== API công khai ============================= */
+/* ============================== Public API ================================ */
 
-/** Ngày theo RTC dạng YYYYMMDD (giống ResetDailyCountersIfNeeded), 0 nếu RTC chưa có giờ */
+/** Date from the RTC as YYYYMMDD (same as ResetDailyCountersIfNeeded), 0 if the RTC has no time yet */
 static int OdomRtcMday(void)
 {
     HalDateTime_t rtc;
@@ -232,14 +232,14 @@ static int OdomRtcMday(void)
     return (int)rtc.tm_year * 10000 + (int)rtc.tm_mon * 100 + (int)rtc.tm_mday;
 }
 
-/** Ngày lưu khác hôm nay; ngày lưu dạng cũ (chỉ 1..31) thì so theo ngày */
+/** Saved date differs from today; old save-date format (day-of-month 1..31 only) is compared by day */
 static int OdomDayDiffers(int saved, int today)
 {
     if (saved <= 31) return saved != (today % 100);
     return saved != today;
 }
 
-/** Giờ RTC tính bằng giây từ 2000-01-01, 0 nếu RTC chưa có giờ */
+/** RTC time in seconds since 2000-01-01, 0 if the RTC has no time yet */
 static uint32_t RtcSeconds(void)
 {
     HalDateTime_t rtc;
@@ -249,9 +249,9 @@ static uint32_t RtcSeconds(void)
     return UTIL_DateTimeToSec(&rtc);
 }
 
-/** Ghi km ngày (kèm vị trí hợp lệ cuối và giờ) ra file. Bản ghi cố định nên
- *  ghi đè, không xóa file trước (mất nguồn giữa lúc xóa và ghi sẽ mất luôn km).
- *  Gọi khi giữ s_gpsDataMutex. */
+/** Write daily km (with last valid position and time) to file. The record is fixed-size so
+ *  overwrite it; do not delete the file first (power loss between delete and write would lose km).
+ *  Call while holding s_gpsDataMutex. */
 static void OdomFileWrite(double km)
 {
     OdomFile_t rec;
@@ -268,18 +268,18 @@ static void OdomFileWrite(double km)
 
     fp = HAL_FS_Open(NASA_ODOM_FILE, "wb");
     if (fp == HAL_FS_INVALID_HANDLE) {
-        HAL_LOG("[Odom] Khong mo duoc %s de luu km", NASA_ODOM_FILE);
+        HAL_LOG("[Odom] Cannot open %s to save km", NASA_ODOM_FILE);
         return;
     }
     if (HAL_FS_Write(fp, &rec, sizeof(rec)) != (int)sizeof(rec)) {
-        HAL_LOG("[Odom] Ghi %s loi", NASA_ODOM_FILE);
+        HAL_LOG("[Odom] Write %s failed", NASA_ODOM_FILE);
     }
     HAL_FS_Close(fp);
     s_odomSavedKm = km;
 }
 
-/** Đọc lại km ngày lúc khởi động. Bỏ qua nếu file hỏng, hoặc RTC đã có giờ
- *  và đã sang ngày khác so với lúc lưu. */
+/** Reload daily km at boot. Skip if the file is corrupt, or the RTC already has time
+ *  and the date has changed since save. */
 static int PosIsSane(double lat, double lon);
 
 static void OdomFileLoad(void)
@@ -307,7 +307,7 @@ static void OdomFileLoad(void)
         ok = (rec.checksum == Buffer_GetChecksum((const uint8_t *)&buf.v2,
                                                  (uint32_t)offsetof(OdomFile_t, checksum)));
     } else if (n == (int)sizeof(OdomFileV1_t) && buf.v1.magic == ODOM_FILE_MAGIC_V1) {
-        /* Bản cũ: chỉ có km, không nối được quãng sau khởi động */
+        /* Old format: km only, cannot bridge the stretch after reboot */
         rec.mday = buf.v1.mday;
         rec.totalKm = buf.v1.totalKm;
         ok = (buf.v1.checksum == Buffer_GetChecksum((const uint8_t *)&buf.v1,
@@ -316,19 +316,19 @@ static void OdomFileLoad(void)
         ok = 0;
     }
     if (!ok || !(rec.totalKm >= 0.0 && rec.totalKm <= ODOM_RESTORE_MAX_KM)) {
-        HAL_LOG("[Odom] File km ngay khong hop le, bat dau tu 0");
+        HAL_LOG("[Odom] Daily km file invalid, start from 0");
         return;
     }
-    /* Vị trí lưu cùng km (lưu dày khi chạy) mới hơn NASA_POS_FILE thì dùng làm
-     * vị trí giữ lại: khởi động lại giữa đường không gửi vị trí cũ cách xa */
+    /* If the position saved with km (saved more often while moving) is newer than NASA_POS_FILE, use it as
+     * the held position: a reboot mid-route does not send a far-away old position */
     if (PosIsSane(rec.lat, rec.lon) && rec.savedSec != 0 && rec.savedSec >= s_posLoadedSec) {
         s_holdLat = rec.lat;
         s_holdLon = rec.lon;
-        HAL_LOG("[GNSS/Pos] Vi tri cuoi theo file km: %.6f,%.6f", rec.lat, rec.lon);
+        HAL_LOG("[GNSS/Pos] Last position from km file: %.6f,%.6f", rec.lat, rec.lon);
     }
     today = OdomRtcMday();
     if (today != 0 && rec.mday != 0 && OdomDayDiffers((int)rec.mday, today)) {
-        HAL_LOG("[Odom] Km da luu thuoc ngay %d, hom nay %d -> bat dau tu 0", (int)rec.mday, today);
+        HAL_LOG("[Odom] Saved km belongs to day %d, today %d -> start from 0", (int)rec.mday, today);
         return;
     }
     s_totalKm = rec.totalKm;
@@ -339,13 +339,13 @@ static void OdomFileLoad(void)
         s_bootBridgeLon = rec.lon;
         s_bootBridgeSec = rec.savedSec;
     }
-    HAL_LOG("[Odom] Doc lai km ngay sau khoi dong: %.3f km (noi=%d)", rec.totalKm, s_bootBridgePending);
+    HAL_LOG("[Odom] Reloaded daily km after boot: %.3f km (bridge=%d)", rec.totalKm, s_bootBridgePending);
 }
 
 /**
- * @brief Lưu km ngày khi cần. Gọi sau mỗi mẫu GNSS.
- *  - Xe vừa chuyển sang dừng: lưu mọi thay đổi (thường ngay trước khi tắt máy).
- *  - Đang chạy: lưu khi đổi >= ODOM_SAVE_MIN_DELTA_KM và đã qua ODOM_SAVE_INTERVAL_SEC.
+ * @brief Save daily km when needed. Called after each GNSS sample.
+ *  - Vehicle just switched to stopped: save every change (usually just before ignition off).
+ *  - Moving: save when the change is >= ODOM_SAVE_MIN_DELTA_KM and ODOM_SAVE_INTERVAL_SEC has elapsed.
  */
 static void OdomPersistPoll(void)
 {
@@ -378,8 +378,8 @@ static int PosIsSane(double lat, double lon)
             !(lat == 0.0 && lon == 0.0));
 }
 
-/** Ghi vị trí hợp lệ cuối ra file (ghi đè bản ghi cố định, như OdomFileWrite).
- *  Chỉ gnss_task gọi, ngoài s_gpsDataMutex. */
+/** Write the last valid position to file (overwrite the fixed record, like OdomFileWrite).
+ *  Only gnss_task calls this, outside s_gpsDataMutex. */
 static void PosFileWrite(double lat, double lon)
 {
     PosFile_t rec;
@@ -394,19 +394,19 @@ static void PosFileWrite(double lat, double lon)
 
     fp = HAL_FS_Open(NASA_POS_FILE, "wb");
     if (fp == HAL_FS_INVALID_HANDLE) {
-        HAL_LOG("[GNSS/Pos] Khong mo duoc %s de luu vi tri", NASA_POS_FILE);
+        HAL_LOG("[GNSS/Pos] Cannot open %s to save position", NASA_POS_FILE);
         return;
     }
     if (HAL_FS_Write(fp, &rec, sizeof(rec)) != (int)sizeof(rec)) {
-        HAL_LOG("[GNSS/Pos] Ghi %s loi", NASA_POS_FILE);
+        HAL_LOG("[GNSS/Pos] Write %s failed", NASA_POS_FILE);
     }
     HAL_FS_Close(fp);
     s_posSavedLat = lat;
     s_posSavedLon = lon;
 }
 
-/** Đọc lại vị trí hợp lệ cuối lúc khởi động làm vị trí giữ lại (chưa có fix
- *  thì gửi vị trí này thay vì 0,0). Gọi khi giữ s_gpsDataMutex. */
+/** Reload the last valid position at boot as the held position (if there is no fix yet,
+ *  send this position instead of 0,0). Call while holding s_gpsDataMutex. */
 static void PosFileLoad(void)
 {
     union {
@@ -439,7 +439,7 @@ static void PosFileLoad(void)
         ok = 0;
     }
     if (!ok || !PosIsSane(rec.lat, rec.lon)) {
-        HAL_LOG("[GNSS/Pos] File vi tri khong hop le, bo qua");
+        HAL_LOG("[GNSS/Pos] Position file invalid, ignore");
         return;
     }
     s_posLoadedSec = rec.savedSec;
@@ -447,13 +447,13 @@ static void PosFileLoad(void)
     s_holdLon = rec.lon;
     s_posSavedLat = rec.lat;
     s_posSavedLon = rec.lon;
-    HAL_LOG("[GNSS/Pos] Doc lai vi tri cuoi sau khoi dong: %.6f,%.6f", rec.lat, rec.lon);
+    HAL_LOG("[GNSS/Pos] Reloaded last position after boot: %.6f,%.6f", rec.lat, rec.lon);
 }
 
 /**
- * @brief Lưu vị trí hợp lệ cuối khi cần. Gọi sau mỗi mẫu GNSS, ngoài khóa.
- *  Chỉ ghi khi đã dời >= POS_SAVE_MIN_KM so với lần lưu trước, và xe đang
- *  dừng hoặc đã qua POS_SAVE_INTERVAL_SEC (đang chạy).
+ * @brief Save the last valid position when needed. Called after each GNSS sample, outside the lock.
+ *  Write only when displacement is >= POS_SAVE_MIN_KM since the last save, and the vehicle is
+ *  stopped or POS_SAVE_INTERVAL_SEC has elapsed (while moving).
  */
 static void PosPersistPoll(void)
 {
@@ -467,7 +467,7 @@ static void PosPersistPoll(void)
     moving = s_isMovingNow;
     HAL_OS_MutexUnlock(s_gpsDataMutex);
 
-    if (s_validFixTick == 0 || !PosIsSane(lat, lon)) return; /* chưa có fix từ lúc bật */
+    if (s_validFixTick == 0 || !PosIsSane(lat, lon)) return; /* no fix since boot */
     if (PosIsSane(s_posSavedLat, s_posSavedLon) &&
         CalculateDistanceKm(s_posSavedLat, s_posSavedLon, lat, lon) < POS_SAVE_MIN_KM) return;
     if (moving && s_posSaveTick != 0 &&
@@ -477,7 +477,7 @@ static void PosPersistPoll(void)
     s_posSaveTick = (now != 0) ? now : 1;
 }
 
-/** Tạo mutex dữ liệu GPS, đọc lại km ngày và vị trí cuối đã lưu. Gọi trước khi bật gnss_task. */
+/** Create the GPS data mutex, reload saved daily km and last position. Call before starting gnss_task. */
 void GPS_Init(void)
 {
     if (s_gpsDataMutex == NULL) {
@@ -485,9 +485,9 @@ void GPS_Init(void)
     }
     HAL_OS_MutexLock(s_gpsDataMutex);
     PosFileLoad();
-    OdomFileLoad(); /* sau PosFileLoad: vị trí lưu cùng km mới hơn thì dùng */
+    OdomFileLoad(); /* after PosFileLoad: use the position saved with km if it is newer */
     HAL_OS_MutexUnlock(s_gpsDataMutex);
-    HAL_GNSS_SetLineCallback(GPS_OnUrcString); /* trước HAL_GNSS_UrcListenerStart */
+    HAL_GNSS_SetLineCallback(GPS_OnUrcString); /* before HAL_GNSS_UrcListenerStart */
 }
 
 void GPS_SetAccOn(int on)
@@ -496,20 +496,20 @@ void GPS_SetAccOn(int on)
     if (on) s_accWireSeenOn = 1;
 }
 
-/** 1 nếu tick a sau tick b (chịu được tràn bộ đếm) */
+/** 1 if tick a is after tick b (handles counter wrap) */
 static int TickAfter(uint32_t a, uint32_t b)
 {
     return (int32_t)(a - b) > 0;
 }
 
 /**
- * @brief Bản sao dữ liệu GPS an toàn luồng.
- * valid = 1 khi có fix (>= 5 vệ tinh, có vị trí) và mẫu cuối chưa quá
- * GPS_FIX_STALE_SEC. Khi valid = 0, lat / lon lấy theo thứ tự:
- *  - vị trí LBS nếu mới hơn fix hợp lệ gần nhất (source = GPS_SRC_LBS);
- *  - vị trí hợp lệ gần nhất, có thể đọc lại từ file sau khởi động (GPS_SRC_HOLD);
- *  - 0,0 nếu chưa từng có vị trí (GPS_SRC_NONE).
- * GNSS im lặng / đang tắt (mẫu cũ): tốc độ 0, số vệ tinh 0.
+ * @brief Thread-safe copy of GPS data.
+ * valid = 1 when there is a fix (>= 5 satellites, with a position) and the last sample is not older
+ * than GPS_FIX_STALE_SEC. When valid = 0, lat / lon are taken in this order:
+ *  - LBS position if newer than the last valid fix (source = GPS_SRC_LBS);
+ *  - last valid position, possibly reloaded from file after boot (GPS_SRC_HOLD);
+ *  - 0,0 if there has never been a position (GPS_SRC_NONE).
+ * GNSS silent / off (stale sample): speed 0, satellite count 0.
  */
 void GPS_Snapshot(GpsSnapshot_t *out)
 {
@@ -546,14 +546,14 @@ void GPS_Snapshot(GpsSnapshot_t *out)
     HAL_OS_MutexUnlock(s_gpsDataMutex);
 }
 
-/** Đặt km trong ngày về 0 (gọi khi đổi ngày) và lưu ngay */
+/** Zero daily km (called on date change) and save immediately */
 void GPS_ResetOdometer(void)
 {
     HAL_OS_MutexLock(s_gpsDataMutex);
     s_totalKm = 0.0;
     s_prevLat = 0.0;
     s_prevLon = 0.0;
-    s_bootBridgePending = 0; /* quãng nối thuộc ngày cũ */
+    s_bootBridgePending = 0; /* bridge stretch belongs to the previous day */
     OdomFileWrite(0.0);
     HAL_OS_MutexUnlock(s_gpsDataMutex);
 }
@@ -576,21 +576,21 @@ double GPS_GetTotalKm(void)
     return val;
 }
 
-/** 1 = đang chạy (đã lọc nhiễu), 0 = dừng / đỗ */
+/** 1 = moving (noise filtered), 0 = stopped / parked */
 int GPS_IsMoving(void)
 {
     return s_isMovingNow;
 }
 
-/** 1 = đang đỗ */
+/** 1 = parked */
 int GPS_IsParked(void)
 {
     return s_isParkedNow;
 }
 
-/* ============================== Tính toán ================================= */
+/* ============================== Calculations ============================== */
 
-/** Khoảng cách Haversine (km) */
+/** Haversine distance (km) */
 static double CalculateDistanceKm(double lat1, double lon1, double lat2, double lon2)
 {
     double dLat = (lat2 - lat1) * RAD_PER_DEG;
@@ -608,10 +608,10 @@ static double CalculateDistanceKm(double lat1, double lon1, double lat2, double 
 }
 
 /**
- * @brief 1 = dây ACC báo tắt và tin được theo accMode.
- * Chỉ tin ACC OFF từ dây khi đã đọc được chân. accMode 2 (có đấu + không
- * đấu): xe không đấu dây thì chân luôn báo OFF (kéo lên), nên chỉ dùng
- * ACC OFF khi dây đã từng báo ON; nếu không thì chạy theo vận tốc như accMode 0.
+ * @brief 1 = ACC wire reports off and that report is trusted under accMode.
+ * Trust ACC OFF from the wire only after the pin has been read. accMode 2 (wired +
+ * unwired): an unwired vehicle always reports OFF (pulled up), so use
+ * ACC OFF only after the wire has reported ON; otherwise follow speed as in accMode 0.
  */
 static int WireAccOff(void)
 {
@@ -624,9 +624,9 @@ static int WireAccOff(void)
 }
 
 /**
- * @brief Mẫu đủ tin để tính là "vượt ngưỡng vận tốc" khi xe đang dừng / đỗ:
- *        đủ vệ tinh, có vị trí, HDOP không quá MOVING_START_MAX_HDOP (HDOP 0 =
- *        URC không báo -> coi là tốt). MOVING_START_MAX_HDOP <= 0: không lọc.
+ * @brief Sample trusted enough to count as "over the speed threshold" while stopped / parked:
+ *        enough satellites, has a position, HDOP not above MOVING_START_MAX_HDOP (HDOP 0 =
+ *        URC did not report -> treat as good). MOVING_START_MAX_HDOP <= 0: no filter.
  */
 static int StartSampleOk(const GnssSample_t *s)
 {
@@ -637,16 +637,16 @@ static int StartSampleOk(const GnssSample_t *s)
 }
 
 /**
- * @brief Lọc trạng thái chạy / dừng / trôi sau tắt ACC / đỗ, chống nhiễu tốc độ GPS.
- * @return 1 = đang chạy.
+ * @brief Filter moving / stopped / coasting after ACC off / parked, against GPS speed noise.
+ * @return 1 = moving.
  */
 static int FilterMovingStatus(const GnssSample_t *s)
 {
     static uint32_t s_speedAboveThresholdTick = 0;
     static uint32_t s_speedBelowThresholdTick = 0;
     static uint32_t s_parkTimeoutStartTick = 0;
-    static int      s_dispRun = 0;          /* số mẫu liên tiếp cách điểm neo đủ xa (bước 2) */
-    static uint32_t s_dispRejectLogTick = 0; /* lần log "vận tốc cao nhưng chưa rời chỗ" gần nhất */
+    static int      s_dispRun = 0;          /* consecutive samples far enough from the anchor (step 2) */
+    static uint32_t s_dispRejectLogTick = 0; /* last log of "high speed but has not left the spot" */
     uint32_t now = GetTickNow();
     double thresh = (double)CFG_GetSpeedThresh();
     double speed = s->speedKph;
@@ -658,18 +658,18 @@ static int FilterMovingStatus(const GnssSample_t *s)
     s_sampleAboveThresh = (speed > thresh) ? 1 : 0;
     wireAccOff = WireAccOff();
 
-    /* 1. Dây ACC tắt (accMode 1 hoặc 2) */
+    /* 1. ACC wire off (accMode 1 or 2) */
     if (wireAccOff) {
-        /* Ngừng cộng odometer ngay */
+        /* Stop adding to the odometer immediately */
         s_isMovingNow = 0;
         s_speedAboveThresholdTick = 0;
-        /* Bộ đếm dừng / đỗ của bước 2 phải bắt đầu lại khi ACC ON trở lại */
+        /* Step 2 stop / park counters must restart when ACC turns ON again */
         s_speedBelowThresholdTick = 0;
         s_parkTimeoutStartTick = 0;
 
         if (s_isParkedNow) {
-            /* Đang đỗ, ACC tắt: tốc độ nhiễu không làm mất điểm neo. Chỉ thoát
-             * khi xe bị dời thật xa điểm neo (kéo / chở xe). */
+            /* Parked, ACC off: noise speed does not drop the anchor. Leave
+             * only when the vehicle is actually moved far from the anchor (tow / haul). */
             if (speed > thresh && lat != 0.0 && lon != 0.0 &&
                 !(s_anchorLat == 0.0 && s_anchorLon == 0.0) &&
                 CalculateDistanceKm(s_anchorLat, s_anchorLon, lat, lon) >= PARKED_ACC_OFF_MIN_DISPLACEMENT_KM) {
@@ -677,24 +677,24 @@ static int FilterMovingStatus(const GnssSample_t *s)
                 s_isCoastingToPark = 1;
             }
         } else if (speed <= thresh) {
-            /* Xe đã dừng hẳn -> đỗ */
+            /* Vehicle has fully stopped -> parked */
             s_isCoastingToPark = 0;
             s_isParkedNow = 1;
         } else {
-            /* Xe còn trôi theo quán tính */
+            /* Vehicle is still coasting by inertia */
             s_isCoastingToPark = 1;
             s_isParkedNow = 0;
         }
     } else if (s_isCoastingToPark) {
-        /* ACC bật lại khi đang trôi (sụt áp / chập chờn) -> hủy đỗ */
+        /* ACC turns back on while coasting (voltage dip / chatter) -> cancel park */
         s_isCoastingToPark = 0;
         s_isMovingNow = (speed > thresh) ? 1 : 0;
         s_isParkedNow = 0;
     }
 
-    /* 2. Chưa đỗ: xác nhận chạy / dừng theo thời gian, dự phòng đỗ sau 600 s.
-     *    Đang dừng (ACC bật, đèn đỏ / nổ máy chờ) thì vận tốc nhiễu chưa đủ: mẫu
-     *    phải tốt (StartSampleOk) và xe phải rời điểm neo thật. */
+    /* 2. Not yet parked: confirm moving / stopped over time, fall back to park after 600 s.
+     *    While stopped (ACC on, red light / idling) noise speed is not enough: the sample
+     *    must be good (StartSampleOk) and the vehicle must actually leave the anchor. */
     if (!s_isParkedNow && !s_isCoastingToPark) {
         if (speed > thresh && (s_isMovingNow || StartSampleOk(s))) {
             int far = 1;
@@ -704,7 +704,7 @@ static int FilterMovingStatus(const GnssSample_t *s)
             s_parkTimeoutStartTick = 0;
             if (!s_isMovingNow && MOVING_ACC_ON_MIN_DISPLACEMENT_KM > 0.0 &&
                 !(s_anchorLat == 0.0 && s_anchorLon == 0.0)) {
-                /* Có điểm neo: đo dời; chưa có neo (chưa từng fix lúc đứng) thì chỉ xét vận tốc */
+                /* Anchor present: measure displacement; no anchor (never fixed while stopped) then speed only */
                 distKm = (lat == 0.0 && lon == 0.0) ? 0.0 : CalculateDistanceKm(s_anchorLat, s_anchorLon, lat, lon);
                 far = (distKm >= MOVING_ACC_ON_MIN_DISPLACEMENT_KM);
             }
@@ -726,8 +726,8 @@ static int FilterMovingStatus(const GnssSample_t *s)
                 }
             }
         } else if (speed > thresh) {
-            /* Đang dừng, mẫu xấu (HDOP cao / ít vệ tinh): không tính là vượt
-             * ngưỡng, cũng không hủy đếm dừng / đỗ */
+            /* Stopped, bad sample (high HDOP / few satellites): do not count as over
+             * threshold, and do not cancel the stop / park count */
             s_speedAboveThresholdTick = 0;
             s_dispRun = 0;
         } else {
@@ -744,15 +744,15 @@ static int FilterMovingStatus(const GnssSample_t *s)
             } else if ((now - s_parkTimeoutStartTick) >= (PARKED_CONFIRM_SEC * HAL_TICKS_PER_SEC)) {
                 s_isParkedNow = 1;
                 s_isMovingNow = 0;
-                /* Không để mốc cũ lại: nếu không, mẫu chậm đầu tiên sau khi
-                 * thoát đỗ sẽ đưa xe về ĐỖ ngay lập tức */
+                /* Do not leave the old timestamp: otherwise the first slow sample after
+                 * leaving park would put the vehicle back to PARKED immediately */
                 s_speedBelowThresholdTick = 0;
                 s_parkTimeoutStartTick = 0;
             }
         }
     }
 
-    /* 3. Đang đỗ -> chạy: vượt ngưỡng đủ lâu và đã rời điểm neo >= 15 m */
+    /* 3. Parked -> moving: over threshold long enough and already left the anchor by >= 15 m */
     if (s_isParkedNow) {
         s_isMovingNow = 0;
         s_dispRun = 0;
@@ -778,13 +778,13 @@ static int FilterMovingStatus(const GnssSample_t *s)
 }
 
 /**
- * @brief Điểm neo khi xe dừng / đỗ. Gọi khi giữ s_gpsDataMutex, sau khi đã ghi
- *        s_lastLat / s_lastLon của mẫu mới.
+ * @brief Stationary / parked anchor. Call while holding s_gpsDataMutex, after writing
+ *        s_lastLat / s_lastLon of the new sample.
  *
- * Điểm neo là trung bình các mẫu tốt trong lúc đứng yên, không phải mẫu đầu
- * tiên: một mẫu đơn lẻ ở đô thị lệch 30-40 m và trước đây giữ nguyên độ lệch
- * đó suốt lần đỗ. Mẫu HDOP cao hoặc nhảy xa khỏi trung bình bị bỏ. Neo cả khi
- * xe dừng với ACC bật (đèn đỏ, nổ máy chờ), trừ lúc đang trôi sau khi tắt ACC.
+ * The anchor is the average of good samples while stationary, not the first
+ * sample: a single urban sample can be 30-40 m off and previously kept that
+ * offset for the whole park. High-HDOP samples or samples that jump far from the average are dropped. Anchor also when
+ * the vehicle is stopped with ACC on (red light, idling), except while coasting after ACC off.
  */
 static void ApplyStationaryAnchor(int isMoving)
 {
@@ -793,7 +793,7 @@ static void ApplyStationaryAnchor(int isMoving)
     int good;
 
     if (s_lastSatellites < GPS_MIN_SATS_FOR_FIX || (rawLat == 0.0 && rawLon == 0.0)) {
-        return; /* chưa fix -- không đụng điểm neo */
+        return; /* no fix -- do not touch the anchor */
     }
     if (!(s_isParkedNow || (!isMoving && !s_isCoastingToPark))) {
         if (s_anchorN > 0) {
@@ -807,11 +807,11 @@ static void ApplyStationaryAnchor(int isMoving)
         return;
     }
 
-    /* HDOP 0 = không biết -> coi là mẫu tốt */
+    /* HDOP 0 = unknown -> treat as a good sample */
     good = (s_lastHdop <= 0.0 || s_lastHdop <= ANCHOR_MAX_HDOP) && !s_sampleAboveThresh;
 
     if (s_anchorN == 0 || (!s_anchorGood && good)) {
-        /* Bắt đầu neo; neo đang dựa trên mẫu xấu thì thay bằng mẫu tốt đầu tiên */
+        /* Start anchoring; if the current anchor is based on bad samples, replace it with the first good sample */
         s_anchorSumLat = rawLat;
         s_anchorSumLon = rawLon;
         s_anchorN = 1;
@@ -821,11 +821,11 @@ static void ApplyStationaryAnchor(int isMoving)
     } else if (good && s_anchorN < ANCHOR_MAX_SAMPLES) {
         double meanLat = s_anchorSumLat / s_anchorN;
         double meanLon = s_anchorSumLon / s_anchorN;
-        /* Vài mẫu đầu chưa đủ tin để loại; sau đó bỏ mẫu nhảy xa (đa đường) */
+        /* The first few samples are not trusted enough to reject; after that drop samples that jump far (multipath) */
         if (s_anchorN >= ANCHOR_MIN_SAMPLES_FOR_REJECT &&
             CalculateDistanceKm(meanLat, meanLon, rawLat, rawLon) > ANCHOR_OUTLIER_KM) {
-            /* Bị loại liên tục = vài mẫu đầu (lúc máy thu chưa ổn định) kéo
-             * trung bình lệch: làm lại điểm neo từ mẫu hiện tại */
+            /* Consecutive rejects = the first few samples (while the receiver is not stable) pulled
+             * the average off: rebuild the anchor from the current sample */
             if (++s_anchorRejectRun >= ANCHOR_RESTART_REJECTS) {
                 HAL_LOG("[GNSS/Anchor] %d samples off mean, restart (n=%d)",
                         s_anchorRejectRun, s_anchorN);
@@ -853,23 +853,23 @@ static void ApplyStationaryAnchor(int isMoving)
 }
 
 /**
- * @brief Cộng km trong ngày. Gọi khi giữ s_gpsDataMutex, sau khi đã ghi số vệ tinh.
+ * @brief Add daily km. Call while holding s_gpsDataMutex, after writing the satellite count.
  *
- *  - Đứng yên: không cộng (chống km ảo do nhiễu), chỉ dời điểm tham chiếu.
- *  - Bỏ bước nhảy dài hơn tốc độ cho phép trong thời gian đã trôi.
- *  - Mất GPS ngắn: khi có lại thì nối từ điểm tham chiếu cũ. Trạng thái chạy /
- *    dừng không cập nhật trong lúc mất GPS và cần vài giây để xác nhận lại, nên
- *    mẫu đầu tiên có GPS lại được xét theo độ dời: dời hơn ODOM_MAX_STATIONARY_KM
- *    thì xe đã chạy thật trong lúc mất GPS (ra khỏi hầm xe, tắt ACC ngay sau
- *    khi ra), vẫn nối dù đang báo dừng.
- *  - Mất GPS quá ODOM_GPS_LOSS_TIMEOUT_SEC: bỏ điểm tham chiếu, không nối.
+ *  - Stationary: do not add (avoid phantom km from noise), only move the reference point.
+ *  - Drop a jump longer than the allowed speed over the elapsed time.
+ *  - Short GPS loss: when GPS returns, bridge from the old reference point. Moving /
+ *    stopped state is not updated during GPS loss and needs a few seconds to confirm again, so
+ *    the first sample after GPS returns is judged by displacement: if displacement exceeds ODOM_MAX_STATIONARY_KM
+ *    the vehicle actually moved during GPS loss (leaving a garage, ACC off right after
+ *    exiting), still bridge even if currently reporting stopped.
+ *  - GPS lost longer than ODOM_GPS_LOSS_TIMEOUT_SEC: drop the reference point, do not bridge.
  */
 /**
- * @brief Fix đầu tiên sau khởi động: cộng quãng từ vị trí lưu cùng km tới fix
- *        này (đoạn chạy sau lần lưu cuối + đoạn chạy lúc khởi động lại), nếu
- *        thời gian chênh theo RTC <= ODOM_BOOT_BRIDGE_MAX_SEC, dời quá
- *        ODOM_MAX_STATIONARY_KM (bỏ nhiễu khi đỗ) và tốc độ trung bình không quá
- *        ODOM_BOOT_BRIDGE_MAX_KPH. Gọi khi giữ s_gpsDataMutex.
+ * @brief First fix after boot: add the stretch from the position saved with km to this
+ *        fix (driving after the last save + driving during reboot), if
+ *        the RTC time difference is <= ODOM_BOOT_BRIDGE_MAX_SEC, displacement exceeds
+ *        ODOM_MAX_STATIONARY_KM (drop parked noise) and average speed is not above
+ *        ODOM_BOOT_BRIDGE_MAX_KPH. Call while holding s_gpsDataMutex.
  */
 static void BootBridgeOdometer(double newLat, double newLon)
 {
@@ -879,27 +879,27 @@ static void BootBridgeOdometer(double newLat, double newLon)
 
     s_bootBridgePending = 0;
     if (nowSec == 0 || nowSec < s_bootBridgeSec) {
-        HAL_LOG("[Odom] Khoi dong: RTC chua co gio, khong noi km");
+        HAL_LOG("[Odom] Boot: RTC has no time, do not bridge km");
         return;
     }
     elapsed = nowSec - s_bootBridgeSec;
     dist = CalculateDistanceKm(s_bootBridgeLat, s_bootBridgeLon, newLat, newLon);
     if (elapsed > (uint32_t)ODOM_BOOT_BRIDGE_MAX_SEC) {
-        HAL_LOG("[Odom] Khoi dong: lan luu cuoi cach %lus, khong noi km", (unsigned long)elapsed);
+        HAL_LOG("[Odom] Boot: last save was %lus ago, do not bridge km", (unsigned long)elapsed);
         return;
     }
     if (elapsed < 1) elapsed = 1;
     maxDist = (double)ODOM_BOOT_BRIDGE_MAX_KPH / 3.6 * (double)elapsed / 1000.0;
     if (dist < ODOM_MAX_STATIONARY_KM) {
-        return; /* đứng yên / nhiễu vị trí */
+        return; /* stationary / position noise */
     }
     if (dist > maxDist) {
-        HAL_LOG("[Odom] Khoi dong: bo noi %.0fm trong %lus (qua toc do cho phep)",
+        HAL_LOG("[Odom] Boot: skip bridge %.0fm in %lus (exceeds allowed speed)",
                 dist * 1000.0, (unsigned long)elapsed);
         return;
     }
     s_totalKm += dist;
-    HAL_LOG("[Odom] Khoi dong: noi km tu vi tri da luu +%.0fm (%lus)",
+    HAL_LOG("[Odom] Boot: bridge km from saved position +%.0fm (%lus)",
             dist * 1000.0, (unsigned long)elapsed);
 }
 
@@ -913,9 +913,9 @@ static void UpdateOdometer(double newLat, double newLon)
             s_gpsLossStartTick = (now != 0) ? now : 1;
         } else if (!s_odomRefDropped &&
                    (now - s_gpsLossStartTick) >= (uint32_t)ODOM_GPS_LOSS_TIMEOUT_SEC * HAL_TICKS_PER_SEC) {
-            /* Trước đây thiếu phép so sánh này: bỏ điểm tham chiếu ngay từ mẫu
-             * mất GPS thứ hai (mất km qua cầu / hầm ngắn) và in log mỗi giây */
-            HAL_LOG("[Odom] Mat GPS qua %ds -> bo diem tham chieu odometer", ODOM_GPS_LOSS_TIMEOUT_SEC);
+            /* This comparison used to be missing: the reference point was dropped from the second
+             * GPS-loss sample (lost km across a short bridge / tunnel) and logged every second */
+            HAL_LOG("[Odom] GPS lost for %ds -> drop odometer reference", ODOM_GPS_LOSS_TIMEOUT_SEC);
             s_prevLat = 0.0;
             s_prevLon = 0.0;
             s_odomRefDropped = 1;
@@ -932,9 +932,9 @@ static void UpdateOdometer(double newLat, double newLon)
     }
 
     if (!s_isMovingNow && !wasGpsLoss) {
-        /* Đứng yên: tham chiếu là điểm neo (nếu có) thay vì mẫu thô, để khi
-         * FilterMovingStatus xác nhận chạy (đã rời neo >= 15-20 m) thì đoạn từ
-         * chỗ đứng tới đó vẫn được cộng, không mất km mỗi lần xuất phát */
+        /* Stationary: the reference is the anchor (if any) instead of the raw sample, so when
+         * FilterMovingStatus confirms moving (already left the anchor by >= 15-20 m) the stretch from
+         * the stop point to there is still added, and km is not lost on each departure */
         if (!(s_anchorLat == 0.0 && s_anchorLon == 0.0)) {
             s_prevLat = s_anchorLat;
             s_prevLon = s_anchorLon;
@@ -962,11 +962,11 @@ static void UpdateOdometer(double newLat, double newLon)
         if (maxDist < ODOM_MAX_STATIONARY_KM) maxDist = ODOM_MAX_STATIONARY_KM;
 
         if (!s_isMovingNow && dist < ODOM_MAX_STATIONARY_KM) {
-            /* Có GPS lại khi đang dừng, dời ít: nhiễu vị trí, không cộng */
+            /* GPS back while stopped, small displacement: position noise, do not add */
         } else if (dist >= ODOM_MIN_DIST_KM && dist <= maxDist) {
             s_totalKm += dist;
             if (wasGpsLoss) {
-                HAL_LOG("[Odom] Noi lai sau mat GPS ngan (%.1fs): +%.1fm",
+                HAL_LOG("[Odom] Bridged after short GPS loss (%.1fs): +%.1fm",
                         elapsedSec, dist * 1000.0);
             }
         } else if (dist > maxDist) {
@@ -981,13 +981,13 @@ static void UpdateOdometer(double newLat, double newLon)
 }
 
 /**
- * @brief Log debug: thời gian có fix sau khi bật, mất / có lại fix, có fix sau
- *        AGPS, trạng thái định kỳ ([GNSS/Stat]). Gọi sau mỗi mẫu, ngoài khóa.
+ * @brief Debug log: time-to-fix after power-on, loss / recovery of fix, fix after
+ *        AGPS, periodic status ([GNSS/Stat]). Called after each sample, outside the lock.
  */
 static void GpsDebugOnSample(void)
 {
 #if GNSS_DEBUG
-    static int      s_hadFix = -1;      /* -1 = chưa có mẫu nào */
+    static int      s_hadFix = -1;      /* -1 = no sample yet */
     static int      s_everFix = 0;
     static uint32_t s_fixChangeTick = 0;
     static uint32_t s_statTick = 0;
@@ -1039,12 +1039,12 @@ static void GpsDebugOnSample(void)
 #endif
 }
 
-/* ============================== Áp mẫu GNSS =============================== */
+/* ============================== Apply GNSS sample ========================= */
 
-/** Áp một mẫu có vị trí (có thể dưới 5 vệ tinh) -- đường duy nhất ghi dữ liệu GPS */
+/** Apply a sample with a position (may be under 5 satellites) -- the only path that writes GPS data */
 static void ApplySample(const GnssSample_t *s)
 {
-    /* Lọc chạy / dừng trước, ngoài khóa (đọc cấu hình) */
+    /* Filter moving / stopped first, outside the lock (reads config) */
     int isMoving = FilterMovingStatus(s);
 
     HAL_OS_MutexLock(s_gpsDataMutex);
@@ -1068,7 +1068,7 @@ static void ApplySample(const GnssSample_t *s)
     UpdateOdometer(s->lat, s->lon);
     ApplyStationaryAnchor(isMoving);
     if (s_lastSatellites >= GPS_MIN_SATS_FOR_FIX && s_lastLat != 0.0 && s_lastLon != 0.0) {
-        /* Vị trí giữ lại khi mất GPS: sau điểm neo, để lúc đỗ giữ điểm neo */
+        /* Held position when GPS is lost: after the anchor, so park keeps the anchor */
         s_holdLat = s_lastLat;
         s_holdLon = s_lastLon;
         s_validFixTick = (s_lastFixTick != 0) ? s_lastFixTick : 1;
@@ -1084,7 +1084,7 @@ static void ApplySample(const GnssSample_t *s)
     GpsDebugOnSample();
 }
 
-/** Áp dòng "không có fix" (+CGNSSINFO / +CGPSINFO rỗng) */
+/** Apply a "no fix" line (empty +CGNSSINFO / +CGPSINFO) */
 static void ApplyNoFix(void)
 {
     HAL_OS_MutexLock(s_gpsDataMutex);
@@ -1094,15 +1094,15 @@ static void ApplyNoFix(void)
     s_lastLat = 0.0;
     s_lastLon = 0.0;
     s_lastSpeedKph = 0.0;
-    UpdateOdometer(0.0, 0.0); /* đếm thời gian mất GPS cho odometer */
+    UpdateOdometer(0.0, 0.0); /* count GPS-loss time for the odometer */
     HAL_OS_MutexUnlock(s_gpsDataMutex);
 
     GpsDebugOnSample();
 }
 
-/* ============================== Đọc URC =================================== */
+/* ============================== Parse URC ================================= */
 
-/** Tách chuỗi theo dấu phẩy ngay trên buffer. @return số trường */
+/** Split the string on commas in place on the buffer. @return field count */
 static int SplitCommaInPlace(char *line, char **fields, int maxFields)
 {
     int n = 0;
@@ -1118,7 +1118,7 @@ static int SplitCommaInPlace(char *line, char **fields, int maxFields)
     return n;
 }
 
-/** 1 nếu mọi trường đều rỗng (dòng URC "không có fix": ",,,,,,") */
+/** 1 if every field is empty ("no fix" URC line: ",,,,,,") */
 static int AllFieldsEmpty(char **fields, int nf)
 {
     int i;
@@ -1130,7 +1130,7 @@ static int AllFieldsEmpty(char **fields, int nf)
     return 1;
 }
 
-/** ddmm.mmmm (NMEA) -> độ thập phân */
+/** ddmm.mmmm (NMEA) -> decimal degrees */
 static double NmeaToDegrees(const char *field)
 {
     double raw = strtod(field, NULL);
@@ -1140,8 +1140,8 @@ static double NmeaToDegrees(const char *field)
 /**
  * @brief +CGNSSINFO: <mode>,<GPS-SVs>,[<GLONASS-SVs>],[<GALILEO-SVs>],[<BEIDOU-SVs>],
  *        <lat>,<N/S>,<lon>,<E/W>,<date>,<UTC>,<alt>,<speed>,<course>,<PDOP>,<HDOP>,<VDOP>
- *        Số trường vệ tinh thay đổi theo bản firmware nên tìm vị trí N/S.
- * @return 1 nếu là dòng +CGNSSINFO (kể cả không có fix), 0 nếu không phải.
+ *        Satellite-count field layout varies by firmware, so find the N/S position.
+ * @return 1 if this is a +CGNSSINFO line (including no fix), 0 if not.
  */
 static int TryParseCgnssInfoUrc(const char *gpsUrc)
 {
@@ -1162,8 +1162,8 @@ static int TryParseCgnssInfoUrc(const char *gpsUrc)
     buf[len] = '\0';
 
     nf = SplitCommaInPlace(buf, fields, 20);
-    /* Dòng không fix có thể ngắn (nf < 13) hoặc đủ trường nhưng rỗng tùy bản
-     * firmware; cả hai đều phải đếm thời gian mất GPS cho odometer */
+    /* A no-fix line may be short (nf < 13) or full-length but empty depending on
+     * firmware; both must count GPS-loss time for the odometer */
     if (nf < 13 || AllFieldsEmpty(fields, nf)) {
         static uint32_t lastNoFixLogTick = 0;
         uint32_t now = GetTickNow();
@@ -1181,7 +1181,7 @@ static int TryParseCgnssInfoUrc(const char *gpsUrc)
     if (ns_idx == -1 || ns_idx + 4 >= nf) return 0;
 
     memset(&s, 0, sizeof(s));
-    /* Cộng vệ tinh mọi hệ (các trường giữa <mode> và <lat>) */
+    /* Sum satellites of every constellation (fields between <mode> and <lat>) */
     for (i = 1; i < ns_idx - 1; i++) {
         int n = (fields[i][0] != '\0') ? atoi(fields[i]) : 0;
         s.satellites += n;
@@ -1209,8 +1209,8 @@ static int TryParseCgnssInfoUrc(const char *gpsUrc)
 
 /**
  * @brief +CGPSINFO: <lat>,<N/S>,<lon>,<E/W>,<date>,<UTC>,<alt>,<speed>,<course>,<sats>
- *        (dạng URC chỉ GPS, khi bật bằng sAPI_GpsInfoGet; không có HDOP).
- * @return 1 nếu đọc được, 0 nếu không phải / sai định dạng.
+ *        (GPS-only URC form, when enabled with sAPI_GpsInfoGet; no HDOP).
+ * @return 1 if parsed, 0 if not this line / bad format.
  */
 static int TryParseCgpsInfoUrc(const char *gpsUrc)
 {
@@ -1242,14 +1242,14 @@ static int TryParseCgpsInfoUrc(const char *gpsUrc)
     s.speedKph   = strtod(fields[7], NULL) * KNOTS_TO_KMH;
     s.headingDeg = (nf > 8) ? strtod(fields[8], NULL) : 0.0;
     s.satellites = (nf > 9) ? atoi(fields[9]) : 0;
-    s.satSys[0]  = s.satellites; /* chỉ GPS */
+    s.satSys[0]  = s.satellites; /* GPS only */
 
     ApplySample(&s);
     StoreGnssUtcTime(&utc);
     return 1;
 }
 
-/** Tìm cặp ",ddmmyy,hhmmss" trong dòng URC bất kỳ để lấy giờ UTC */
+/** Find the ",ddmmyy,hhmmss" pair in any URC line to get UTC time */
 static int TryParseGnssDateTimeFromUrc(const char *gpsUrc, HalDateTime_t *out)
 {
     const char *p;
@@ -1273,11 +1273,11 @@ static int TryParseGnssDateTimeFromUrc(const char *gpsUrc, HalDateTime_t *out)
 }
 
 /**
- * @brief Nhận một dòng URC GNSS từ gnss_task.
+ * @brief Receive one GNSS URC line from gnss_task.
  *
- * Chỉ +CGNSSINFO và +CGPSINFO được dùng làm vị trí. Dòng khác chỉ được dò giờ
- * UTC: bộ đọc tọa độ dự phòng cũ coi hai số bất kỳ trong khoảng ±90 / ±180 là
- * vĩ độ / kinh độ và giữ nguyên số vệ tinh cũ, nên có thể nhận vị trí sai.
+ * Only +CGNSSINFO and +CGPSINFO are used as position. Other lines are only scanned for
+ * UTC time: the old fallback coordinate parser treated any two numbers in ±90 / ±180 as
+ * latitude / longitude and kept the previous satellite count, so it could accept a wrong position.
  */
 void GPS_OnUrcString(const char *gpsUrc)
 {
@@ -1298,12 +1298,12 @@ void GPS_OnUrcString(const char *gpsUrc)
 /* ============================== AGPS ====================================== */
 
 /**
- * @brief Tải dữ liệu AGPS khi có mạng mà chưa bắt được vệ tinh. Gọi mỗi vòng
- *        khi đang có phiên với Server.
+ * @brief Download AGPS data when there is network but satellites are not acquired. Called every loop
+ *        while a Server session is open.
  *
- * Theo A76xx GNSS Application Note: cần giờ hệ thống hợp lệ trước khi tải, và
- * không gọi quá 12 lần / ngày (gọi dày có thể làm treo hệ thống), nên mỗi lần
- * cách nhau tối thiểu AGPS_MIN_INTERVAL_SEC.
+ * Per the A76xx GNSS Application Note: system time must be valid before download, and
+ * do not call more than 12 times / day (calling too often can hang the system), so each call
+ * is at least AGPS_MIN_INTERVAL_SEC apart.
  */
 void GPS_AgpsPoll(void)
 {
@@ -1328,7 +1328,7 @@ void GPS_AgpsPoll(void)
         return;
     }
 
-    /* Lý do chưa tải AGPS (chỉ để debug, in khi đổi lý do hoặc mỗi 30 s) */
+    /* Reason AGPS has not been downloaded (debug only, printed when the reason changes or every 30 s) */
     if (now < (uint32_t)AGPS_NO_FIX_WAIT_SEC * HAL_TICKS_PER_SEC) {
         reason = "wait";
         snprintf(why, sizeof(why), "uptime %lus < %ds",
@@ -1368,19 +1368,19 @@ void GPS_AgpsPoll(void)
 /* ============================== LBS ======================================= */
 
 /**
- * @brief Hỏi vị trí theo trạm phát sóng (LBS) khi mất GPS. Gọi mỗi vòng khi
- *        đang có phiên với Server (không gọi lúc ngủ).
+ * @brief Query cell-tower location (LBS) when GPS is lost. Called every loop while
+ *        a Server session is open (not called while sleeping).
  *
- * Chỉ hỏi khi mất fix >= LBS_NO_FIX_WAIT_SEC và: chưa có vị trí nào (khởi động
- * trong hầm, file vị trí hỏng), hoặc xe đang chạy / ACC bật (vị trí giữ lại có
- * thể đã cũ). Xe đỗ, ACC tắt thì giữ vị trí GPS cuối, không hỏi. Vị trí LBS
- * chỉ để báo vị trí: không cộng odometer, không đổi trạng thái chạy / dừng, bỏ
- * ngay khi có fix GPS lại (ApplySample).
+ * Query only when fix has been lost for >= LBS_NO_FIX_WAIT_SEC and: there is no position yet (boot
+ * in a tunnel, position file corrupt), or the vehicle is moving / ACC is on (the held position
+ * may be stale). If the vehicle is parked and ACC is off, keep the last GPS position and do not query. An LBS
+ * position is only for reporting location: it does not add odometer, does not change moving / stopped state, and is dropped
+ * as soon as GPS fix returns (ApplySample).
  */
 void GPS_LbsPoll(void)
 {
 #if LBS_ENABLE
-    static uint32_t s_reqTick = 0;      /* 0 = chưa hỏi lần nào */
+    static uint32_t s_reqTick = 0;      /* 0 = never queried */
     static int      s_pending = 0;
     static int      s_lastOk = 0;
     static uint32_t s_dayTick = 0;
@@ -1398,7 +1398,7 @@ void GPS_LbsPoll(void)
         if (res.ok && PosIsSane(res.lat, res.lon) && res.accM <= LBS_MAX_ACC_M) {
             int used = 0;
             HAL_OS_MutexLock(s_gpsDataMutex);
-            /* Có fix lại trong lúc chờ kết quả thì bỏ (so với lúc hỏi) */
+            /* If fix returns while waiting for the result, drop it (compare with the query time) */
             if (s_validFixTick == 0 || !TickAfter(s_validFixTick, s_reqTick)) {
                 s_lbsLat = res.lat;
                 s_lbsLon = res.lon;
@@ -1409,14 +1409,14 @@ void GPS_LbsPoll(void)
             HAL_OS_MutexUnlock(s_gpsDataMutex);
             HAL_LOG("[GNSS/LBS] %s lat=%.6f lon=%.6f acc=%dm",
                     used ? "use" : "fix back meanwhile, drop", res.lat, res.lon, res.accM);
-            s_lastOk = 1; /* hỏi thành công: giãn theo LBS_INTERVAL_SEC */
+            s_lastOk = 1; /* query succeeded: back off by LBS_INTERVAL_SEC */
         } else {
             HAL_LOG("[GNSS/LBS] reject: ok=%d ret=%d lat=%.6f lon=%.6f acc=%dm",
                     res.ok, res.errCode, res.lat, res.lon, res.accM);
         }
     }
     if (s_pending) {
-        /* Task LBS không trả kết quả (không nên xảy ra): thôi chờ */
+        /* LBS task returned no result (should not happen): stop waiting */
         if ((now - s_reqTick) < (uint32_t)(LBS_TIMEOUT_SEC + 30) * HAL_TICKS_PER_SEC) return;
         HAL_LOG("[GNSS/LBS] no result after %ds, give up", LBS_TIMEOUT_SEC + 30);
         s_pending = 0;
@@ -1429,8 +1429,8 @@ void GPS_LbsPoll(void)
     validTick = s_validFixTick;
     noPos = (s_holdLat == 0.0 && s_holdLon == 0.0 && s_lbsTick == 0);
     HAL_OS_MutexUnlock(s_gpsDataMutex);
-    /* Chưa có fix nên s_isMovingNow là trạng thái lúc mất GPS; dây ACC tắt
-     * (tin được theo accMode) thì coi là đỗ */
+    /* No fix yet so s_isMovingNow is the state at GPS loss; if the ACC wire is off
+     * (trusted under accMode) treat as parked */
     active = (s_accWireOn == 1) || (s_isMovingNow && !WireAccOff());
 
     if (hasFix || !HAL_GNSS_IsPowered()) return;

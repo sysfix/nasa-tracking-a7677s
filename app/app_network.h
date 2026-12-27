@@ -4,43 +4,43 @@
 #include <stdint.h>
 
 /**
- * Kich hoat PDP context de chuan bi ket noi mang.
- * @param pdp_id ID cua PDP context (thong thuong la 1).
- * @return 0 neu thanh cong, -1 neu that bai.
+ * Activate the PDP context to prepare a network connection.
+ * @param pdp_id PDP context ID (typically 1).
+ * @return 0 on success, -1 on failure.
  */
 int Network_ActivatePdp(int pdp_id);
 
 /**
- * Thuc hien phan giai DNS va ket noi TCP den server.
- * @param host IP hoac ten mien cua server.
- * @param port Cong (port) cua server.
- * @return 0 neu thanh cong, -1 neu that bai.
+ * Perform DNS resolution and open a TCP connection to the server.
+ * @param host Server IP or domain name.
+ * @param port Server port.
+ * @return 0 on success, -1 on failure.
  */
 int Network_Connect(const char *host, int port);
 
 /**
- * Dong ket noi TCP hien tai va giai phong socket.
+ * Close the current TCP connection and release the socket.
  */
 void Network_Disconnect(void);
 
 /**
- * Gui chuoi du lieu qua socket TCP dang ket noi.
- * @param data Chuoi ky tu can gui.
- * @param len Do dai chuoi du lieu.
- * @return So byte da gui hoac -1 neu gap loi.
+ * Send a data string over the connected TCP socket.
+ * @param data Character string to send.
+ * @param len Data string length.
+ * @return Number of bytes sent, or -1 on error.
  */
 int Network_Send(const char *data, uint32_t len);
 
 /**
- * Kiem tra (poll) du lieu den tu server bang select timeout=0.
- * Nhan du lieu, cat dong va thuc thi lenh tuong ung.
- * @return 0 neu hoat dong binh thuong, 1 neu mat ket noi hoac socket loi.
+ * Poll for incoming server data with select timeout=0.
+ * Receive data, split lines, and execute the matching command.
+ * @return 0 if operating normally, 1 if the connection was lost or the socket failed.
  */
 int Network_RecvPoll(void);
 
 /**
- * Kiem tra trang thai ket noi socket.
- * @return 1 neu socket hap le, 0 neu chua ket noi hoac da dong.
+ * Check socket connection status.
+ * @return 1 if the socket is valid, 0 if not connected or already closed.
  */
 int Network_IsConnected(void);
 

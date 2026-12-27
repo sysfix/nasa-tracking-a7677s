@@ -1,21 +1,21 @@
 /**
  * @file app_fota.c
- * @brief CẬP NHẬT FIRMWARE TỪ XA (FOTA) -- NASA Tracking
+ * @brief REMOTE FIRMWARE UPDATE (FOTA) -- NASA Tracking
  *
- * Luồng xử lý:
- * 1. Lệnh "na,33,<URL>" (SMS / Server) gọi FOTA_Request() -- trả về ngay.
- * 2. Task FOTA chọn loại cập nhật theo tên file trong URL:
- *    - customer_app.bin → cập nhật ỨNG DỤNG: tải về phân vùng cập nhật
- *      (HTTP/HTTPS/FTP), kiểm CRC. Đạt → reset, bootloader nạp ứng dụng mới.
- *    - tên khác (vd system_patch.bin) → cập nhật HỆ THỐNG: SDK tải gói vi sai
- *      (adiff), báo tiến trình qua callback. Đạt 100% → reset để nạp.
- *    Thử lại tối đa FOTA_MAX_ATTEMPTS lần.
- * 3. Lỗi → giữ nguyên firmware đang chạy, báo lỗi.
+ * Processing flow:
+ * 1. Command "na,33,<URL>" (SMS / Server) calls FOTA_Request() -- returns immediately.
+ * 2. The FOTA task selects the update type from the filename in the URL:
+ *    - customer_app.bin → APPLICATION update: download into the update partition
+ *      (HTTP/HTTPS/FTP), verify CRC. Pass → reset, bootloader loads the new application.
+ *    - any other name (e.g. system_patch.bin) → SYSTEM update: SDK downloads the delta
+ *      package (adiff), reports progress via callback. Reaches 100% → reset to apply.
+ *    Retry up to FOTA_MAX_ATTEMPTS times.
+ * 3. Error → keep the running firmware, report the error.
  *
- * Trong lúc tải, task nasa_reporter vẫn chạy bình thường (vẫn nuôi watchdog).
+ * During download, the nasa_reporter task still runs normally (still feeds the watchdog).
  *
- * Lưu ý: File này KHÔNG #include simcom_api.h trực tiếp.
- * Mọi tương tác phần cứng đi qua lớp HAL layer.
+ * Note: This file does NOT #include simcom_api.h directly.
+ * All hardware interaction goes through the HAL layer.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -38,20 +38,20 @@ static volatile FotaState_t s_state = FOTA_STATE_IDLE;
 static char s_url[FOTA_URL_MAX_LEN];
 static char s_notifyPhone[20];
 
-/* Kết quả chờ gửi lên Server (khi lệnh đến từ Server). Task FOTA chỉ ghi vào
- * đây; task NASA lấy ra và gửi qua socket để không ghi socket từ 2 task. */
+/* Result waiting to be sent to the Server (when the command came from the Server). The FOTA task only writes
+ * here; the NASA task takes it and sends over the socket so two tasks do not write the socket. */
 static volatile int s_notifyServer = 0;
 static volatile int s_serverMsgReady = 0;
 static char s_serverMsg[64];
 
-/* Trạng thái FOTA hệ thống do callback của SDK cập nhật */
+/* System FOTA status updated by the SDK callback */
 static volatile int      s_sysStatus = 0;
 static volatile uint32_t s_sysCbCount = 0;
 
 static HalTaskRef_t s_fotaTaskRef = NULL;
 static uint8_t      s_fotaTaskStack[1024 * 10];
 
-/** Báo kết quả cho nguồn gửi lệnh: SMS (lệnh từ SMS) hoặc Server (lệnh từ Server) */
+/** Report the result to the command source: SMS (command from SMS) or Server (command from Server) */
 static void Notify(const char *msg)
 {
     HAL_LOG("[FOTA] %s", msg);
@@ -65,7 +65,7 @@ static void Notify(const char *msg)
     }
 }
 
-/** @return 1 nếu URL trỏ tới gói ứng dụng (customer_app.bin), 0 nếu là gói hệ thống */
+/** @return 1 if the URL points to an application package (customer_app.bin), 0 if it is a system package */
 static int IsAppPackageUrl(const char *url)
 {
     size_t ulen = strlen(url);
@@ -75,7 +75,7 @@ static int IsAppPackageUrl(const char *url)
             strcmp(url + ulen - nlen, FOTA_APP_FILE_NAME) == 0) ? 1 : 0;
 }
 
-/** Tải customer_app.bin + kiểm CRC. @return 0 nếu gói sẵn sàng để nạp */
+/** Download customer_app.bin + verify CRC. @return 0 if the package is ready to apply */
 static int DoAppUpdate(uint32_t *size)
 {
     int attempt;
@@ -99,7 +99,7 @@ static int DoAppUpdate(uint32_t *size)
     return ret;
 }
 
-/* Callback chạy trong task của SDK: chỉ ghi nhận, xử lý ở sTask_Fota */
+/* Callback runs in the SDK task: only record status; processing is in sTask_Fota */
 static int SysFotaCb(int status)
 {
     s_sysStatus = status;
@@ -107,7 +107,7 @@ static int SysFotaCb(int status)
     return 0;
 }
 
-/** Tải gói vi sai hệ thống (system_patch.bin). @return 0 nếu tải + kiểm tra xong */
+/** Download the system delta package (system_patch.bin). @return 0 if download + verify finished */
 static int DoSysUpdate(void)
 {
     int attempt;
@@ -144,7 +144,7 @@ static int DoSysUpdate(void)
                         HAL_LOG("[FOTA] system download %d%%", st);
                     }
                 } else if (++idleSec >= FOTA_SYS_STALL_SEC) {
-                    /* Phiên của SDK có thể còn treo → không thử lại chồng lên */
+                    /* The SDK session may still be hung → do not start an overlapping retry */
                     HAL_LOG("[FOTA] system download stalled (last status=%d)", st);
                     return FOTA_ERR_SYS_TIMEOUT;
                 }
@@ -173,8 +173,8 @@ static void sTask_Fota(void *argv)
         }
         s_state = FOTA_STATE_DOWNLOADING;
 
-        /* Chờ task nhận lệnh gửi xong phản hồi "dang update firmware" (qua
-         * socket Server hoặc SMS) rồi mới để SDK đụng tới PDP/flash. */
+        /* Wait until the command-receive task has sent the "dang update firmware" reply (over
+         * Server socket or SMS) before letting the SDK touch PDP/flash. */
         HAL_OS_TaskSleep(FOTA_START_DELAY_SEC * HAL_TICKS_PER_SEC);
 
         isApp = IsAppPackageUrl(s_url);

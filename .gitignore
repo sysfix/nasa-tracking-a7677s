@@ -1,5 +1,5 @@
-# Kết quả build (sinh lại mỗi lần build). customer_app.bin / burn.zip của bản phát hành lưu riêng, không commit.
+# Build output (regenerated every build). customer_app.bin / burn.zip of a release are stored separately, not committed.
 /out/
 
-# Sinh ra từ config/userspaceConfig.h.in khi chạy cmake
+# Generated from config/userspaceConfig.h.in when cmake runs
 /config/userspaceConfig.h

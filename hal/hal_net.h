@@ -24,18 +24,18 @@ void HAL_NET_SetNonBlocking(void);
 int  HAL_NET_GetImei(char *outImei, uint32_t bufLen);
 int  HAL_NET_GetIccid(char *outIccid, uint32_t bufLen);
 
-/* Trạng thái SIM (HAL_NET_GetSimState) */
-#define HAL_SIM_READY     0   /* SIM sẵn sàng */
-#define HAL_SIM_LOCKED    1   /* Cần PIN / PUK / bị khóa */
-#define HAL_SIM_ABSENT    2   /* Không có SIM / đã rút / lỗi SIM */
-#define HAL_SIM_UNKNOWN  -1   /* Không hỏi được */
+/* SIM state (HAL_NET_GetSimState) */
+#define HAL_SIM_READY     0   /* SIM ready */
+#define HAL_SIM_LOCKED    1   /* Needs PIN / PUK / locked */
+#define HAL_SIM_ABSENT    2   /* No SIM / removed / SIM error */
+#define HAL_SIM_UNKNOWN  -1   /* Query failed */
 
-/** Hỏi trạng thái SIM (+CPIN). @return HAL_SIM_* */
+/** Query SIM state (+CPIN). @return HAL_SIM_* */
 int  HAL_NET_GetSimState(void);
 
-/** Bật (1) / tắt (0) sóng di động (CFUN 1 / 0). @return 0 nếu thành công */
+/** Enable (1) / disable (0) cellular radio (CFUN 1 / 0). @return 0 on success */
 int  HAL_NET_SetRadio(int on);
-/** Che do may bay (CFUN=4: tat song, giu SIM) khi on = 1; tro lai CFUN=1 khi on = 0 */
+/** Airplane mode (CFUN=4: radio off, SIM kept) when on = 1; return to CFUN=1 when on = 0 */
 int  HAL_NET_SetFlightMode(int on);
 
 #ifdef __cplusplus

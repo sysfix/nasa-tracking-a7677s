@@ -150,7 +150,7 @@ void NewInstanceParams(PInstanceParams me)
 	me->ProductionMode=0;
 	me->GetBadBlk=0;
 	me->ImageCrcEn=0;
-	me->ReservedVal[0] = BADBLOCKRATE_BASE*100;//坏块率默认值
+	me->ReservedVal[0] = BADBLOCKRATE_BASE*100;// Default bad-block rate
 	me->pDownloadImagesList = (t_DdrFlashDownloadImgInfoList*)malloc(sizeof(t_DdrFlashDownloadImgInfoList));
 	(*me->pDownloadImagesList) = kl_init(dfdil);
 	memset(&gBinFileWtp, 0, sizeof(struct CBinFileWtp));

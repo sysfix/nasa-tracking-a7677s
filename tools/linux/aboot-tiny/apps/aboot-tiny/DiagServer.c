@@ -53,7 +53,7 @@ struct CSDLFileHeader
 	long    dwDataFormat;//0x1
 	long    dwAPVersion;
 	long    dwCPVersion;
-	long    dwSequenceNum;//ÎÄ¼þÐòºÅ£¬´Ó0¿ªÊ¼µÝÔö
+	long    dwSequenceNum;// file sequence number, incrementing from 0
 	long    dwTime;//Total seconds from 1970.1.1 0:0:0
 	long    dwCheckSum;//0x0
 };
@@ -335,7 +335,7 @@ int setport(int fd, int baud,int databits,int stopbits,int parity)
 			  newtio.c_cflag |= CS8;
 			  break;    
 	 }
-	 switch (parity) //ÉèÖÃÐ£Ñé
+	 switch (parity) // set parity
 	 {   
 		 case 'n':
 		 case 'N':    
@@ -363,7 +363,7 @@ int setport(int fd, int baud,int databits,int stopbits,int parity)
 			  newtio.c_iflag &= ~INPCK;     /* Enable parity checking */ 
 			  break;   
 	 } 
-	 switch (stopbits)//ÉèÖÃÍ£Ö¹Î»
+	 switch (stopbits)// set stop bits
 	 {   
 		 case 1:    
 			  newtio.c_cflag &= ~CSTOPB;  //1
@@ -451,7 +451,7 @@ int savelog(char *buf, int len)
     {
             time(&ltime);
             SDLHeader.dwTime = (long)ltime;
-            SDLHeader.dwSequenceNum = g_uiFileIndex;//?ļ???ţ???0??ʼ????
+            SDLHeader.dwSequenceNum = g_uiFileIndex;// file sequence number, incrementing from 0
             currtime = localtime(&ltime);
             sprintf(filename, "%d_%d_%d_%d_%d_%d.sdl", (currtime->tm_year+1900), (currtime->tm_mon+1), currtime->tm_mday, currtime->tm_hour, currtime->tm_min, currtime->tm_sec);
             sprintf(openmode, "wb");
@@ -469,7 +469,7 @@ int savelog(char *buf, int len)
                     g_uiFileIndex++;        // Increse the file index
                     time(&ltime);
                     SDLHeader.dwTime = (long)ltime;
-                    SDLHeader.dwSequenceNum = g_uiFileIndex;//?ļ???ţ???0??ʼ????
+                    SDLHeader.dwSequenceNum = g_uiFileIndex;// file sequence number, incrementing from 0
                     currtime = localtime(&ltime);
                     sprintf(filename, "%d_%d_%d_%d_%d_%d.sdl", currtime->tm_year+1900, currtime->tm_mon+1, currtime->tm_mday, currtime->tm_hour, currtime->tm_min, currtime->tm_sec);
                     sprintf(openmode, "wb");

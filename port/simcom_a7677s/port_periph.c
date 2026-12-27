@@ -1,8 +1,8 @@
 /**
  * @file    port_periph.c
- * @brief   HAL_GPIO, HAL_SPI, HAL_I2C, HAL_ADC: ngoai vi cua module -- SIMCom A7677S OpenSDK
+ * @brief   HAL_GPIO, HAL_SPI, HAL_I2C, HAL_ADC: module peripherals -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"
@@ -35,16 +35,16 @@ void HAL_GPIO_Write(int pin, int level)
 
 int HAL_GPIO_Read(int pin)
 {
-    /* SDK tra ve muc 0/1 hoac ma loi am (SC_GPIORC_INVALID_*): khong de ma loi
-     * bi hieu nham thanh muc HIGH */
+    /* SDK returns level 0/1 or a negative error code (SC_GPIORC_INVALID_*): do not let the error
+     * code be mistaken for HIGH */
     int rc = (int)sAPI_GpioGetValue(pin);
     if (rc == SC_GPIORC_LOW || rc == SC_GPIORC_HIGH) return rc;
     return -1;
 }
 
 /*
- * SDK goi isr / wu khong kem so chan, nen moi chan danh thuc can mot cap ham
- * trampoline rieng (slot). Hien co 2 slot: ACC va INT1 cam bien gia toc.
+ * The SDK calls isr / wu without a pin number, so each wakeup pin needs its own
+ * trampoline function pair (slot). Currently 2 slots: ACC and accelerometer INT1.
  */
 #define HAL_GPIO_WAKE_SLOTS 2
 
@@ -60,8 +60,8 @@ static void GpioIsrSlot(int slot)
 static void GpioWakeSlot(int slot)
 {
     HalGpioWakeCb_t cb = s_gpioWakeCb[slot];
-    /* Theo demo_gpio.c: muon o lai trang thai thuc sau khi duoc danh thuc thi
-     * phai tat sleep he thong; task NASA se bat lai neu van du dieu kien ngu */
+    /* Per demo_gpio.c: to stay awake after wakeup,
+     * system sleep must be disabled; the NASA task will re-enable it if sleep conditions still hold */
     sAPI_SystemSleepSet(SC_SYSTEM_SLEEP_DISABLE);
     if (cb) cb();
 }
@@ -83,7 +83,7 @@ int HAL_GPIO_WakeupEnable(int pin, HalGpioEdge_t edge, HalGpioWakeCb_t cb)
     SC_GPIOReturnCode rc1, rc2;
     int slot;
 
-    /* Chan da dang ky thi dung lai slot cu, khong thi lay slot trong */
+    /* If the pin is already registered, reuse its slot; otherwise take a free slot */
     for (slot = 0; slot < HAL_GPIO_WAKE_SLOTS; slot++) {
         if (s_gpioWakePin[slot] == pin) break;
     }
@@ -114,9 +114,9 @@ int HAL_GPIO_WakeupEnable(int pin, HalGpioEdge_t edge, HalGpioWakeCb_t cb)
 /* ========================== HAL_SPI ======================================= */
 
 /*
- * Cau hinh SPI that su truyen cho SDK. HalSpiDev_t (8 byte) KHONG cung bo cuc
- * voi SC_SPI_DEV (index/clock/mode/csMode) nen khong duoc ep kieu truc tiep:
- * SDK se doc clock/mode/csMode tu vung nho ngoai handle.
+ * Actual SPI configuration passed to the SDK. HalSpiDev_t (8 bytes) does NOT share layout
+ * with SC_SPI_DEV (index/clock/mode/csMode), so it must not be cast directly:
+ * the SDK would read clock/mode/csMode from memory outside the handle.
  */
 static SC_SPI_DEV s_spiCfg;
 
@@ -129,10 +129,10 @@ int HAL_SPI_Init(HalSpiDev_t *dev, int spiIndex)
 
     memset(&s_spiCfg, 0, sizeof(s_spiCfg));
     s_spiCfg.index = (unsigned char)spiIndex;
-    /* Clock thap: bus di qua IC chuyen muc dung dien tro keo len nen suon len cham */
+    /* Low clock: the bus goes through a level-shifter IC with pull-up resistors, so rising edges are slow */
     s_spiCfg.clock = SPI_CLOCK_812KHz;
-    s_spiCfg.mode = SPI_MODE_PH0_PO0;   /* SPI mode 0: NOR flash lay mau o canh len */
-    s_spiCfg.csMode = GPIO_MODE;        /* CS cua SDK giu suot chuoi byte; CS flash do driver tu lai */
+    s_spiCfg.mode = SPI_MODE_PH0_PO0;   /* SPI mode 0: NOR flash samples on the rising edge */
+    s_spiCfg.csMode = GPIO_MODE;        /* SDK CS stays asserted for the whole byte stream; flash CS is driven by the driver */
     rc = sAPI_SpiConfigInitEx(&s_spiCfg);
     return (rc == SC_SPI_RC_OK) ? 0 : -1;
 }
@@ -167,8 +167,8 @@ int HAL_SPI_CustomCsSetLevel(HalSpiDev_t *dev, int level)
 /* ========================== HAL_I2C ======================================= */
 
 /*
- * SDK nhan dia chi slave dang 8 bit (7 bit dich trai 1): demo_i2c.c goi NAU8810
- * voi 0x34, ma dia chi 7 bit cua NAU8810 la 0x1A.
+ * The SDK takes the slave address as 8-bit (7-bit shifted left by 1): demo_i2c.c calls NAU8810
+ * with 0x34, while the 7-bit address of NAU8810 is 0x1A.
  */
 #ifndef HAL_I2C_SDK_ADDR
 #define HAL_I2C_SDK_ADDR(a7) ((UINT8)((a7) << 1))
@@ -200,7 +200,7 @@ int HAL_I2C_WriteReg(int channel, uint8_t addr7, uint8_t reg, const uint8_t *dat
 
 uint32_t HAL_ADC_ReadMv(int channel)
 {
-    /* sAPI_ReadAdc tra ve gia tri dien ap tai chan ADC tinh bang mV */
+    /* sAPI_ReadAdc returns the voltage at the ADC pin in mV */
     unsigned int mv = sAPI_ReadAdc(channel);
     return (uint32_t)mv;
 }

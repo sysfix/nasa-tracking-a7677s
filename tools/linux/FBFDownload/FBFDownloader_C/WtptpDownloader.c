@@ -584,7 +584,7 @@ PVOID   WtptpDownLoad_WtptpDeviceDetectThread(PVOID Arg)
 		    {
 				if(pWtptpDownLoad->m_bTerminateUSBDetect)
                 {
-                     continue; //不检测插入的新设备，但是可以检测移除的设备
+                     continue; // Do not detect newly inserted devices, but still detect removed devices
                 }
 				system("echo ---bAdd=1--- > /dev/kmsg");
                 WtptpDownLoad_WtptpOpenDevice(pWtptpDownLoad,pWtptpDownLoad, pLinuxUsb);
@@ -1228,7 +1228,7 @@ BOOL WtptpDownLoad_DownloadImage(struct CWtptpDownLoad *me,PDEVICE pdev, int iFi
 
     pdev->kProState = kProcDownloading;
     BOOL bFastDownload = FALSE;
-    //Helan2/Eden_A0 BootRom֧��fastdownload,����ƽֻ̨��BootLoader֧��fastdownload
+    // Helan2/Eden_A0 BootRom supports fastdownload; other platforms support fastdownload only in BootLoader
     if(kBootLoader ==  pdev->nDevType 
 		|| PLAT_EDEN_A0 ==  me->m_ePlatformType 
 		|| PLAT_HELAN2 ==  me->m_ePlatformType 
@@ -1612,7 +1612,7 @@ BOOL WtptpDownLoad_ParseTim (struct CWtptpDownLoad *me,t_ImageFileByDDRList* Ima
 
 	CloseFilePtr(&hTimFile);
 
-	//���image Id�Ƿ������TIM��
+	// Check whether the image Id is present in TIM
 	BOOL bFoundInTim = FALSE;
 	for (t_ImageFileListIter ite = kl_begin(kl_val(DDRDownloadIMGIter)->ImageFileList); ite != kl_end(kl_val(DDRDownloadIMGIter)->ImageFileList); ite = kl_next(ite))
 	{
@@ -1648,7 +1648,7 @@ BOOL WtptpDownLoad_ParseTim (struct CWtptpDownLoad *me,t_ImageFileByDDRList* Ima
 		}
 	}
 
-	//���TIM�а�����image�Ƿ����
+	// Check whether each image contained in TIM is present
 	for (kliter_t(u32) * ite = kl_begin(lImageIDList); ite != kl_end(lImageIDList); ite = kl_next(ite))
 	{
 		BOOL bFound = FALSE;
@@ -2843,7 +2843,7 @@ BOOL WtptpDownLoad_InitializeBL(struct CWtptpDownLoad *me,PInstanceParams pInstP
 
     me->m_lpUpLoadDataSpecList = me->m_lpInstParam->pUploadSpecs;
     me->m_bDumpFlash  = (((pInstParam->Commands)&DLCMD_DO_UPLOAD_DATA_MSK) ==DLCMD_DO_UPLOAD_DATA_MSK)?TRUE:FALSE;
-	me->m_uFlashBadBlockRate	= pInstParam->ReservedVal[0];//坏块率门限
+	me->m_uFlashBadBlockRate	= pInstParam->ReservedVal[0];// Bad-block rate threshold
 
 	
 	if(me->m_bDumpFlash)
@@ -3218,8 +3218,8 @@ eDDREMMCMatchResult WtptpDownLoad_HandleDownloadImagesByDDRIDandEMMCSize(struct 
 {
 	if(kl_size(stifdl,me->m_lBootLoaderImageWithDDRList)>1)
 	{
-		//Verify�Ƿ���map������ֱ�ӱ���
-		//verify�ǲ�������׼����DDR�б�����ڣ���ֱ�ӱ������ڣ�����m_lBootRomImageList/m_lBootLoaderImageList/m_lJtagEnabledImageList
+		// If Verify is not in the map, save it directly
+		// Whether verify is already prepared to be saved in DDR: if not, save directly; if present, add to m_lBootRomImageList/m_lBootLoaderImageList/m_lJtagEnabledImageList
 		BOOL IsVendorIDisknown = FALSE;
 		for (int idx = 0; idx < MAX_DDR_VENDOR_NUM; ++idx)		
 		{					
@@ -3254,7 +3254,7 @@ eDDREMMCMatchResult WtptpDownLoad_HandleDownloadImagesByDDRIDandEMMCSize(struct 
 			else if(me->m_uTotalDDRTypeNum==0&&me->m_uTotalFlashTypeNum>1)//Single DDR and Multiple EMMC size type 
 			{
 				UINT32 uiEMMCSizecfg = TranslateEx((kl_val(Iter))->sFlashInfo)/UNIT_GB;
-				//��(*Iter)->sEMMCSizeת��Ϊ����֮���512M��������֮�Ƚ�
+				// Convert (*Iter)->sEMMCSize to an integer, align to 512M, then compare
 				if( uiEMMCSizecfg== uiEMMCSize)
 				{
 					bIsDDRFileispreparedBL = TRUE;

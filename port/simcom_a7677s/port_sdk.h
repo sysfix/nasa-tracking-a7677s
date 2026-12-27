@@ -1,18 +1,18 @@
 /**
  * @file    port_sdk.h
- * @brief   Header noi bo cua port SIMCom A7677S: gom header SDK + HAL + libc
+ * @brief   Internal header of the SIMCom A7677S port: gathers SDK + HAL + libc headers
  *
- * Chi cac file port/simcom_a7677s/port_*.c include file nay. Ung dung (app/)
- * KHONG include -- app chi thay cac header hal_xxx.h.
+ * Only files in port/simcom_a7677s/port_*.c include this file. The application (app/)
+ * does NOT include it -- the app sees only the hal_xxx.h headers.
  */
 #ifndef PORT_SDK_H
 #define PORT_SDK_H
 
 /*
- * Header SDK: include tuong minh tung file, KHONG dua vao simcom_api.h de keo
- * theo. simcom_api.h cua SDK ENORLFSV2 (11/2024) da bo phan lon cac include
- * (tcpip, simcard, rtc, loc, fota...), ban cu thi co. Thu tu theo simcom_api.h
- * cua SDK cu: simcom_tcpip_old.h dung dau. Hai SDK deu co du cac file nay.
+ * SDK headers: include each file explicitly, do NOT rely on simcom_api.h to pull
+ * them in. simcom_api.h of the ENORLFSV2 SDK (11/2024) dropped most of the includes
+ * (tcpip, simcard, rtc, loc, fota...); the older SDK still has them. Order follows simcom_api.h
+ * of the old SDK: simcom_tcpip_old.h first. Both SDKs have all of these files.
  */
 #include "simcom_api.h"
 #include "simcom_tcpip_old.h"  /* sAPI_Tcpip* socket, SC_AF_INET, SCsockAddr... */

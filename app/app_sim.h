@@ -2,20 +2,21 @@
 #define APP_SIM_H
 
 /**
- * Theo dõi rút / cắm SIM khi module không báo URC (hot swap chưa bật hoặc
- * board không nối chân SIM_DET): hỏi trạng thái SIM định kỳ.
+ * Track SIM removal / insertion when the module does not report a URC (hot swap not
+ * enabled or the board does not wire SIM_DET): poll SIM status periodically.
  *
- * - SIM mất: báo NASA, sau một lúc thì tắt / bật sóng (CFUN 0/1) định kỳ để
- *   module đọc lại khe SIM, vì SIM cắm lại sau khi khởi động không tự được nhận.
- * - SIM có lại hoặc đổi SIM (ICCID khác): cấu hình lại SMS và yêu cầu NASA
- *   đăng nhập lại với ICCID mới.
+ * - SIM lost: notify NASA, then after a while toggle radio off / on (CFUN 0/1)
+ *   periodically so the module re-reads the SIM slot, because a SIM inserted after
+ *   boot is not detected automatically.
+ * - SIM present again or SIM changed (different ICCID): reconfigure SMS and ask NASA
+ *   to log in again with the new ICCID.
  *
- * Gọi SIM_Poll() thường xuyên (mỗi ~1 giây) từ task SMS; hàm tự giới hạn tần
- * suất và có thể chặn vài giây khi tắt / bật sóng.
+ * Call SIM_Poll() frequently (about every 1 second) from the SMS task; the function
+ * rate-limits itself and may block for a few seconds while toggling the radio.
  */
 void SIM_Poll(void);
 
-/** @return 1 nếu SIM đang sẵn sàng, 0 nếu không / chưa biết */
+/** @return 1 if the SIM is ready, 0 if not / unknown */
 int SIM_IsReady(void);
 
 #endif /* APP_SIM_H */

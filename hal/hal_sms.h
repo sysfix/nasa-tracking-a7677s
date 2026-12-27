@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-/* Bitmask su kien SMS URC */
+/* SMS URC event bitmask */
 #define HAL_SMS_URC_MASK_NEW      (1u << 0)
 #define HAL_SMS_URC_MASK_FLASH    (1u << 1)
 

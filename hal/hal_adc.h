@@ -12,9 +12,9 @@ extern "C" {
 #endif
 
 /**
- * @brief  Đọc giá trị điện áp thực tế tại chân ADC (đơn vị: mV)
- * @param  channel Kênh ADC cần đọc (1 = ADC1, 2 = ADC2; điện áp nguồn ở ADC2)
- * @return Điện áp đọc được tại chân ADC tính bằng millivolt (mV)
+ * @brief  Read the actual voltage at the ADC pin (unit: mV)
+ * @param  channel ADC channel to read (1 = ADC1, 2 = ADC2; supply voltage is on ADC2)
+ * @return Voltage read at the ADC pin in millivolts (mV)
  */
 uint32_t HAL_ADC_ReadMv(int channel);
 

@@ -27,7 +27,7 @@ void AppUpdateDemo(void)
         LOG_ERR();
         goto error;
     }
-/*1803S没有simdir目录，不需要切换到simdir路径*/
+/* 1803S has no simdir directory, so there is no need to switch to the simdir path */
 #ifndef FALCON_1803_PLATFORM
     int ret = -1;
     ret = sAPI_FsSwitchDir(APP_FILE_NAME, DIR_C_TO_SIMDIR); /* swich the customwer_app.bin path from c:/ to c:/simdir, or the API of the file system cannot operate it*/

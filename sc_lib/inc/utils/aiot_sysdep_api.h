@@ -1,6 +1,6 @@
 /**
  * @file aiot_sysdep_api.h
- * @brief SDK Core系统依赖头文件, 所有Core中的系统依赖均在此文件中列出
+ * @brief SDK Core system-dependency header. All Core system dependencies are listed in this file
  * @date 2019-12-27
  *
  * @copyright Copyright (C) 2015-2018 Alibaba Group Holding Limited
@@ -25,14 +25,14 @@ typedef enum {
 } aiot_sysdep_network_cred_option_t;
 
 typedef struct {
-    aiot_sysdep_network_cred_option_t option;  /* 安全策略 */
+    aiot_sysdep_network_cred_option_t option;  /* Security policy */
     uint32_t      max_tls_fragment;
     uint8_t       sni_enabled;
-    const char   *x509_server_cert;     /* 必须位于静态存储区, SDK内部不做拷贝 */
+    const char   *x509_server_cert;     /* Must reside in static storage; the SDK does not copy it internally */
     uint32_t      x509_server_cert_len;
-    const char   *x509_client_cert;     /* 必须位于静态存储区, SDK内部不做拷贝 */
+    const char   *x509_client_cert;     /* Must reside in static storage; the SDK does not copy it internally */
     uint32_t      x509_client_cert_len;
-    const char   *x509_client_privkey;  /* 必须位于静态存储区, SDK内部不做拷贝 */
+    const char   *x509_client_privkey;  /* Must reside in static storage; the SDK does not copy it internally */
     uint32_t      x509_client_privkey_len;
     char         *tls_extend_info;
 } aiot_sysdep_network_cred_t;
@@ -50,88 +50,88 @@ typedef struct {
 } core_sysdep_psk_t;
 
 typedef enum {
-    CORE_SYSDEP_NETWORK_SOCKET_TYPE,             /* 需要建立的socket类型  数据类型: (core_sysdep_socket_type_t *) */
-    CORE_SYSDEP_NETWORK_HOST,                    /* 用于建立网络连接的域名地址或ip地址, 内存与上层模块共用  数据类型: (char *) */
-    CORE_SYSDEP_NETWORK_BACKUP_IP,               /* 当建联DNS解析失败时, 使用此备用ip重试 */
-    CORE_SYSDEP_NETWORK_PORT,                    /* 用于建立网络连接的端口号  数据类型: (uint16_t *) */
-    CORE_SYSDEP_NETWORK_CONNECT_TIMEOUT_MS,      /* 建立网络连接的超时时间  数据类型: (uint32_t *) */
-    CORE_SYSDEP_NETWORK_CRED,                    /* 用于设置网络层安全参数  数据类型: (aiot_sysdep_network_cred_t *) */
-    CORE_SYSDEP_NETWORK_PSK,                     /* 用于配合PSK模式下的psk-id和psk  数据类型: (core_sysdep_psk_t *) */
+    CORE_SYSDEP_NETWORK_SOCKET_TYPE,             /* Socket type to establish. Data type: (core_sysdep_socket_type_t *) */
+    CORE_SYSDEP_NETWORK_HOST,                    /* Domain name or IP address used to establish the network connection; memory is shared with the upper-layer module. Data type: (char *) */
+    CORE_SYSDEP_NETWORK_BACKUP_IP,               /* When DNS resolution fails during connection setup, retry with this backup IP */
+    CORE_SYSDEP_NETWORK_PORT,                    /* Port number used to establish the network connection. Data type: (uint16_t *) */
+    CORE_SYSDEP_NETWORK_CONNECT_TIMEOUT_MS,      /* Timeout for establishing the network connection. Data type: (uint32_t *) */
+    CORE_SYSDEP_NETWORK_CRED,                    /* Used to set network-layer security parameters. Data type: (aiot_sysdep_network_cred_t *) */
+    CORE_SYSDEP_NETWORK_PSK,                     /* Used with psk-id and psk in PSK mode. Data type: (core_sysdep_psk_t *) */
     CORE_SYSDEP_NETWORK_MAX
 } core_sysdep_network_option_t;
 
 typedef struct {
-    char addr[16]; /* ipv4地址点分十进制字符串, 最大长度15字节.  */
-    uint16_t port; /* 端口号 */
+    char addr[16]; /* IPv4 address as a dotted-decimal string, maximum length 15 bytes.  */
+    uint16_t port; /* Port number */
 } core_sysdep_addr_t;
 
-/* 这不是一个面向用户的编译配置开关, 多数情况下, 不必用户关心 */
+/* This is not a user-facing compile-time switch; in most cases the user does not need to care about it */
 
 /**
- * @brief 用以向SDK描述其运行硬件平台的资源如何使用的方法结构体
+ * @brief Method structure that describes to the SDK how resources of the running hardware platform are used
  */
 typedef struct {
     /**
-     * @brief 申请内存
+     * @brief Allocate memory
      */
     void    *(*core_sysdep_malloc)(uint32_t size, char *name);
     /**
-     * @brief 释放内存
+     * @brief Free memory
      */
     void (*core_sysdep_free)(void *ptr);
     /**
-     * @brief 获取开机到当前已过去的毫秒数
+     * @brief Get the number of milliseconds elapsed since boot
      */
     uint64_t (*core_sysdep_time)(void);
     /**
-     * @brief 睡眠指定的毫秒数
+     * @brief Sleep for the specified number of milliseconds
      */
     void (*core_sysdep_sleep)(uint64_t time_ms);
     /**
-     * @brief 创建1个网络会话(L3层)
+     * @brief Create one network session (L3)
      */
     void    *(*core_sysdep_network_init)(void);
 
     /**
-     * @brief 配置1个网络会话的连接参数
+     * @brief Configure connection parameters of one network session
      */
     int32_t (*core_sysdep_network_setopt)(void *handle, core_sysdep_network_option_t option, void *data);
     /**
-     * @brief 建立1个网络会话, 作为MQTT/HTTP等协议的底层承载
+     * @brief Establish one network session as the underlying transport for protocols such as MQTT/HTTP
      */
     int32_t (*core_sysdep_network_establish)(void *handle);
     /**
-     * @brief 从指定的网络会话上读取
+     * @brief Read from the specified network session
      */
     int32_t (*core_sysdep_network_recv)(void *handle, uint8_t *buffer, uint32_t len, uint32_t timeout_ms,
                                         core_sysdep_addr_t *addr);
     /**
-     * @brief 在指定的网络会话上发送
+     * @brief Send on the specified network session
      */
     int32_t (*core_sysdep_network_send)(void *handle, uint8_t *buffer, uint32_t len, uint32_t timeout_ms,
                                         core_sysdep_addr_t *addr);
     /**
-     * @brief 销毁1个网络会话
+     * @brief Destroy one network session
      */
     int32_t (*core_sysdep_network_deinit)(void **handle);
     /**
-     * @brief 随机数生成方法
+     * @brief Random-number generation method
      */
     void (*core_sysdep_rand)(uint8_t *output, uint32_t output_len);
     /**
-     * @brief 创建互斥锁
+     * @brief Create a mutex
      */
     void    *(*core_sysdep_mutex_init)(void);
     /**
-     * @brief 申请互斥锁
+     * @brief Lock a mutex
      */
     void (*core_sysdep_mutex_lock)(void *mutex);
     /**
-     * @brief 释放互斥锁
+     * @brief Unlock a mutex
      */
     void (*core_sysdep_mutex_unlock)(void *mutex);
     /**
-     * @brief 销毁互斥锁
+     * @brief Destroy a mutex
      */
     void (*core_sysdep_mutex_deinit)(void **mutex);
 } aiot_sysdep_portfile_t;

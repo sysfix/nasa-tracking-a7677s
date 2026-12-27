@@ -2,8 +2,8 @@
  * @file app_utils.c
  * @brief Utilities & Helpers -- NASA Tracking
  *
- * Luu y: File nay KHONG #include simcom_api.h / simcom_common.h truc tiep.
- * Moi tuong tac phan cung di qua HAL layer.
+ * Note: This file does NOT #include simcom_api.h / simcom_common.h directly.
+ * All hardware interaction goes through the HAL layer.
  */
 #include "hal/hal_log.h"
 #include "hal/hal_os.h"
@@ -37,7 +37,7 @@ uint32_t GetTickNow(void)
     return HAL_OS_GetTick();
 }
 
-/** Số ngày trong tháng (có năm nhuận); tháng sai trả 30 */
+/** Days in month (leap years included); invalid month returns 30 */
 static int DaysInMonth(int year, int mon)
 {
     static const int days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -54,14 +54,14 @@ uint32_t UTIL_DateTimeToSec(const HalDateTime_t *t)
     if (t->tm_mon < 1 || t->tm_mon > 12 || t->tm_mday < 1 || t->tm_mday > 31) return 0;
     if (t->tm_hour > 23 || t->tm_min > 59 || t->tm_sec > 59) return 0;
 
-    /* days_from_civil (Howard Hinnant), đủ cho năm 2020..2100 (một era 400 năm) */
+    /* days_from_civil (Howard Hinnant), sufficient for years 2020..2100 (one 400-year era) */
     y = (int32_t)t->tm_year - ((t->tm_mon <= 2) ? 1 : 0);
     m = (int32_t)t->tm_mon;
     d = (int32_t)t->tm_mday;
-    yoe = y - 2000;                                    /* era bắt đầu 2000-03-01 */
+    yoe = y - 2000;                                    /* era starts 2000-03-01 */
     doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;
     doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    days = doe + 60;                                   /* 2000-01-01 -> 2000-03-01 = 60 ngày */
+    days = doe + 60;                                   /* 2000-01-01 -> 2000-03-01 = 60 days */
     return (uint32_t)days * 86400u + (uint32_t)t->tm_hour * 3600u +
            (uint32_t)t->tm_min * 60u + (uint32_t)t->tm_sec;
 }
@@ -110,8 +110,8 @@ int UTIL_CorrectRtc(const HalDateTime_t *local, const char *src)
 
 void UTIL_AddSecondsToDateTime(HalDateTime_t *t, int32_t sec)
 {
-    /* Tính trên int: các trường HalDateTime_t là số không dấu nên không giảm
-     * xuống dưới 0 được (bản cũ trong app_gps.c sai khi sec âm) */
+    /* Compute on int: HalDateTime_t fields are unsigned so they cannot go
+     * below 0 (the old version in app_gps.c was wrong when sec was negative) */
     int64_t total;
     int year, mon, day;
     int32_t secOfDay;
@@ -206,7 +206,7 @@ void BuildDateTimeAutoFallback(char *dateTime, uint32_t dateTimeSize)
                        rtc.tm_year, rtc.tm_mon, rtc.tm_mday, rtc.tm_hour, rtc.tm_min, rtc.tm_sec);
         return;
     }
-    /* RTC chưa sync: lấy giờ từ GNSS (UTC + offset) */
+    /* RTC not synced: take time from GNSS (UTC + offset) */
     if (GPS_FormatLocalDateTime(dateTime, dateTimeSize))
     {
         return;
@@ -230,7 +230,7 @@ static void sTask_NtpSync(void *argv)
     {
         if (!s_ntpSyncRequested)
         {
-            /* Ngủ sâu: không thức mỗi giây */
+            /* Deep sleep: do not wake every second */
             HAL_OS_TaskSleep(s_utilLowPower ? SLEEP_IDLE_TASK_SEC * HAL_TICKS_PER_SEC : HAL_TICKS_PER_SEC);
             continue;
         }

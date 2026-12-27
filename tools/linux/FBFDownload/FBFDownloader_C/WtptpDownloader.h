@@ -162,7 +162,7 @@ struct CWtptpDownLoad
 
 	int m_uTotalDDRTypeNum;
 	int m_uTotalFlashTypeNum;
-	int m_uFlashBadBlockRate;//坏块率门限 m_uFlashBadBlockRate/10000
+	int m_uFlashBadBlockRate;// Bad-block rate threshold m_uFlashBadBlockRate/10000
 	
 	t_ImageFileList* m_plBootRomImageList;
 	t_ImageFileList* m_plBootLoaderImageList;

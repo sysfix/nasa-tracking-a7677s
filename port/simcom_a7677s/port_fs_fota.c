@@ -1,8 +1,8 @@
 /**
  * @file    port_fs_fota.c
- * @brief   HAL_FS, HAL_FOTA: file he thong noi bo, cap nhat firmware -- SIMCom A7677S OpenSDK
+ * @brief   HAL_FS, HAL_FOTA: internal file system, firmware update -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"
@@ -69,8 +69,8 @@ int HAL_FOTA_AppDownload(const char *url, uint32_t recvTimeoutMs)
     pram.url = (char *)url;
     pram.recvtimeout = recvTimeoutMs;
 
-    /* Theo demo SDK (demo_app_download.c): phai mo khoa bao ve flash truoc khi
-     * tai, neu khong goi ghi xuong flash khong co hieu luc. */
+    /* Per SDK demo (demo_app_download.c): flash protection must be unlocked before
+     * download, otherwise writing the package to flash has no effect. */
     sAPI_FBF_Disable();
 
     return (int)sAPI_AppDownload(&pram);
@@ -87,7 +87,7 @@ int HAL_FOTA_AppPackageVerify(uint32_t *outSize)
 
 int HAL_FOTA_SysStart(const char *url, HalFotaSysCb_t cb)
 {
-    /* static: SDK co the con tham chieu param sau khi ham tra ve */
+    /* static: the SDK may still reference param after the function returns */
     static struct SC_FotaApiParam param;
     const char *rest;
     const char *at;
@@ -98,7 +98,7 @@ int HAL_FOTA_SysStart(const char *url, HalFotaSysCb_t cb)
     memset(&param, 0, sizeof(param));
 
     if (strncmp(url, "http://", 7) == 0) {
-        /* Theo demo SDK: HTTP truyen host khong kem scheme */
+        /* Per SDK demo: HTTP passes host without the scheme */
         param.mode = 1;
         rest = url + 7;
     } else if (strncmp(url, "https://", 8) == 0) {
@@ -107,7 +107,7 @@ int HAL_FOTA_SysStart(const char *url, HalFotaSysCb_t cb)
     } else if (strncmp(url, "ftp://", 6) == 0) {
         param.mode = 0;
         rest = url + 6;
-        /* Tach user:pass@ (neu co) nam truoc dau '/' dau tien */
+        /* Split user:pass@ (if present) that appears before the first '/' */
         slash = strchr(rest, '/');
         at = strchr(rest, '@');
         if (at && (!slash || at < slash)) {
@@ -126,9 +126,9 @@ int HAL_FOTA_SysStart(const char *url, HalFotaSysCb_t cb)
 
     if (rest[0] == '\0' || strlen(rest) >= sizeof(param.host)) return -1;
     strcpy(param.host, rest);
-    /* SDK dung lenh AT+CFOTA=0,<mode>,"<host>",<user>,<pass>: de trong user/pass
-     * thi AT parser bao "Missing AT command parameter", FOTA khong chay ma
-     * sAPI_FotaServiceBegin van tra ve 0 → luon dien gia tri mac dinh. */
+    /* The SDK uses AT+CFOTA=0,<mode>,"<host>",<user>,<pass>: leaving user/pass empty
+     * makes the AT parser report "Missing AT command parameter", FOTA does not run while
+     * sAPI_FotaServiceBegin still returns 0 → always fill default values. */
     if (param.username[0] == '\0') strcpy(param.username, "anonymous");
     if (param.password[0] == '\0') strcpy(param.password, "anonymous");
     param.sc_fota_cb = (sc_fota_callback)cb;

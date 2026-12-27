@@ -157,7 +157,7 @@ void FotaDemo(void)
                     goto error;
                 }
 
-/*1803S没有simdir目录，不需要切换到simdir路径*/
+/* 1803S has no simdir directory, so there is no need to switch to the simdir path */
 #ifndef FALCON_1803_PLATFORM
                 int ret = -1;
                 ret = sAPI_FsSwitchDir("sys_patch.bin", DIR_C_TO_SIMDIR);//change dir to simdir

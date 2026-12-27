@@ -38,36 +38,36 @@ void HAL_OS_TaskSleep(uint32_t ticks);
 void HAL_OS_SysReset(void);
 
 /**
- * @brief  Bat watchdog phan cung cua module (simcom_wtd.h). Sau khi bat phai
- *         goi HAL_OS_HwWatchdogFeed() thuong xuyen hon chu ky da dat, neu
- *         khong module tu reset. Khong co cach tat lai trong luc chay app.
- * @param  periodReg gia tri thanh ghi chu ky (bit 3:0); 0x04 = 16 giay theo demo SDK
- * @return 0 = OK, -1 = loi
+ * @brief  Enable the module hardware watchdog (simcom_wtd.h). After enabling, call
+ *         HAL_OS_HwWatchdogFeed() more often than the configured period, otherwise
+ *         the module resets itself. There is no way to disable it while the app is running.
+ * @param  periodReg period register value (bits 3:0); 0x04 = 16 seconds per SDK demo
+ * @return 0 = OK, -1 = error
  */
 int  HAL_OS_HwWatchdogStart(uint8_t periodReg);
 void HAL_OS_HwWatchdogFeed(void);
 
 /**
- * @brief  Cho phep (1) / cam (0) module vao sleep he thong (sAPI_SystemSleepSet).
- *         Khi cho phep, module tu ngu luc moi task deu dang cho va thuc khi het
- *         hen gio cua task, co du lieu mang / SMS hoac ngat GPIO danh thuc.
- *         Module khong ngu khi dang cam USB.
- * @return 0 = OK, -1 = loi
+ * @brief  Allow (1) / forbid (0) the module to enter system sleep (sAPI_SystemSleepSet).
+ *         When allowed, the module sleeps when every task is waiting and wakes when a
+ *         task timer expires, network / SMS data arrives, or a GPIO wakeup interrupt fires.
+ *         The module does not sleep while USB is connected.
+ * @return 0 = OK, -1 = error
  */
 int  HAL_OS_SystemSleepEnable(int enable);
-/** @return co sleep he thong hien tai (sAPI_SystemSleepGet): 1 = cho phep */
+/** @return current system-sleep flag (sAPI_SystemSleepGet): 1 = allowed */
 int  HAL_OS_SystemSleepIsEnabled(void);
-/** @return 1 neu dang cam USB (VBUS cao) -- module khong ngu duoc, 0 neu khong */
+/** @return 1 if USB is connected (VBUS high) -- module cannot sleep, 0 otherwise */
 int  HAL_OS_UsbConnected(void);
 uint32_t HAL_OS_GetTick(void);
 HalPowerUpReason_t HAL_OS_GetPowerUpReason(void);
 /**
- * Mã thô của PMIC (sc_power.h), dùng chẩn đoán khởi động lại.
- * Bật: 1 = RESET_KEY (chân reset / watchdog), 2 = POWER_KEY (cấp nguồn),
+ * Raw PMIC codes (sc_power.h), used to diagnose reboot.
+ * Power-up: 1 = RESET_KEY (reset pin / watchdog), 2 = POWER_KEY (power applied),
  *      3 = SOFTWARE_RESET, 4 = RTC_ALARM, 5 = ERR.
- * Tắt lần trước: 1 = giữ phím nguồn, 2 = VRTC thấp, 3 = quá nhiệt,
- *      4 = sụt áp VSYS, 5 = watchdog PMIC hết giờ, 6 = giữ phím reset,
- *      7 = quá áp VSYS, 8 = ERR (không rõ). 0 = không đọc được.
+ * Previous power-down: 1 = power key held, 2 = VRTC low, 3 = over-temperature,
+ *      4 = VSYS undervoltage, 5 = PMIC watchdog timeout, 6 = reset key held,
+ *      7 = VSYS overvoltage, 8 = ERR (unknown). 0 = could not read.
  */
 int HAL_OS_GetPowerUpRaw(void);
 int HAL_OS_GetPowerDownRaw(void);

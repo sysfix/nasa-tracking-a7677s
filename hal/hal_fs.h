@@ -2,10 +2,10 @@
  * @file    hal_fs.h
  * @brief   HAL - File System Abstraction
  *
- * app_cfg.c va app_backup.c chi goi HAL_FS_*. Implementation dung
+ * app_cfg.c and app_backup.c call only HAL_FS_*. The implementation uses
  * sAPI_fopen / sAPI_fread / sAPI_fwrite / sAPI_fclose / sAPI_fseek
- * cua SIMCom OpenSDK. Khi doi sang chip co FATFS hoac SPIFFS thi
- * chi can viet lai ham trong port/<chip>/port_fs_fota.c.
+ * from the SIMCom OpenSDK. When porting to a chip with FATFS or SPIFFS,
+ * only the functions in port/<chip>/port_fs_fota.c need to be rewritten.
  */
 #ifndef HAL_FS_H
 #define HAL_FS_H
@@ -16,64 +16,64 @@
 extern "C" {
 #endif
 
-/** Handle file (opaque, anh xa sang SC_F_OBJ* cua SIMCom) */
+/** File handle (opaque, maps to SIMCom SC_F_OBJ*) */
 typedef void *HalFile_t;
 
-/** Gia tri tra ve khi mo file that bai */
+/** Return value when opening a file fails */
 #define HAL_FS_INVALID_HANDLE  ((HalFile_t)0)
 
-/* Hang so seek -- giong POSIX */
-#define HAL_FS_SEEK_SET  0  /**< Tu dau file */
-#define HAL_FS_SEEK_CUR  1  /**< Tu vi tri hien tai */
-#define HAL_FS_SEEK_END  2  /**< Tu cuoi file */
+/* Seek constants -- same as POSIX */
+#define HAL_FS_SEEK_SET  0  /**< From start of file */
+#define HAL_FS_SEEK_CUR  1  /**< From current position */
+#define HAL_FS_SEEK_END  2  /**< From end of file */
 
 /**
- * @brief  Mo file.
- * @param  path  Duong dan (VD: "C:/rv26.cfg" tren SIMCom FS).
+ * @brief  Open a file.
+ * @param  path  Path (e.g. "C:/rv26.cfg" on SIMCom FS).
  * @param  mode  "r", "w", "rb", "wb", "r+b" ...
- * @return Handle hop le, hoac HAL_FS_INVALID_HANDLE neu that bai.
+ * @return Valid handle, or HAL_FS_INVALID_HANDLE on failure.
  */
 HalFile_t HAL_FS_Open(const char *path, const char *mode);
 
 /**
- * @brief  Dong file.
- * @return 0 neu thanh cong.
+ * @brief  Close a file.
+ * @return 0 on success.
  */
 int HAL_FS_Close(HalFile_t f);
 
 /**
- * @brief  Doc du lieu tu file.
- * @param  buf   Buffer nhan.
- * @param  size  So byte can doc.
- * @return So byte da doc thuc te, hoac -1 neu loi.
+ * @brief  Read data from a file.
+ * @param  buf   Receive buffer.
+ * @param  size  Number of bytes to read.
+ * @return Actual bytes read, or -1 on error.
  */
 int HAL_FS_Read(HalFile_t f, void *buf, uint32_t size);
 
 /**
- * @brief  Ghi du lieu vao file.
- * @param  buf   Buffer ghi.
- * @param  size  So byte can ghi.
- * @return So byte da ghi thuc te, hoac -1 neu loi.
+ * @brief  Write data to a file.
+ * @param  buf   Write buffer.
+ * @param  size  Number of bytes to write.
+ * @return Actual bytes written, or -1 on error.
  */
 int HAL_FS_Write(HalFile_t f, const void *buf, uint32_t size);
 
 /**
- * @brief  Di chuyen con tro doc/ghi trong file.
- * @param  offset  Do lech (bytes).
+ * @brief  Move the read/write pointer in a file.
+ * @param  offset  Offset (bytes).
  * @param  whence  HAL_FS_SEEK_SET / SEEK_CUR / SEEK_END.
- * @return Vi tri moi tinh tu dau file, hoac -1 neu loi.
+ * @return New position from start of file, or -1 on error.
  */
 int HAL_FS_Seek(HalFile_t f, int32_t offset, int whence);
 
 /**
- * @brief  Lay kich thuoc file (bytes).
- * @return Kich thuoc, hoac -1 neu loi.
+ * @brief  Get file size (bytes).
+ * @return Size, or -1 on error.
  */
 int HAL_FS_Size(HalFile_t f);
 
 /**
- * @brief  Xoa file.
- * @return 0 neu thanh cong.
+ * @brief  Delete a file.
+ * @return 0 on success.
  */
 int HAL_FS_Delete(const char *path);
 

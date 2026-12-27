@@ -1,8 +1,8 @@
 /**
  * @file    port_net.c
- * @brief   HAL_NET: PDP, socket TCP, song, NITZ -- SIMCom A7677S OpenSDK
+ * @brief   HAL_NET: PDP, TCP socket, radio, NITZ -- SIMCom A7677S OpenSDK
  *
- * Chi cac file trong port/ duoc goi sAPI_*. Ham SDK dung o day: SDK_API_LIST.md.
+ * Only files in port/ may call sAPI_*. SDK functions used here: SDK_API_LIST.md.
  */
 
 #include "port_sdk.h"
@@ -128,7 +128,7 @@ int HAL_NET_Recv(uint8_t *buf, uint32_t bufLen, uint32_t timeoutUs)
     int ret = (int)sAPI_TcpipRecv(s_netSocketFd, buf, (INT32)bufLen, SC_MSG_DONTWAIT);
     if (ret < 0) {
         int err = lwip_getsockerrno(s_netSocketFd);
-        /* 11 = EAGAIN / EWOULDBLOCK (Không có dữ liệu mới trên non-blocking socket) */
+        /* 11 = EAGAIN / EWOULDBLOCK (no new data on a non-blocking socket) */
         if (err == 11 || err == 0) {
             return 0;
         }

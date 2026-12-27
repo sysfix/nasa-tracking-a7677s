@@ -3,47 +3,47 @@
 
 #include "hal/hal_os.h"
 
-/* ---- Chu kỳ báo cáo mặc định (Config cmd 4) ---- */
-#define TRACKING_PERIOD_MOVING_DEFAULT 10   // 10 giây khi xe di chuyển
-#define TRACKING_PERIOD_STOPPED_DEFAULT 300 // 300 giây khi xe dừng đỗ
-#define TRACKING_PERIOD_MIN_SEC 5    // Thời gian tối thiểu giữa các lần báo cáo
-#define TRACKING_PERIOD_MAX_SEC 3600 // Thời gian tối đa giữa các lần báo cáo
+/* ---- Default reporting intervals (Config cmd 4) ---- */
+#define TRACKING_PERIOD_MOVING_DEFAULT 10   // 10 seconds while the vehicle is moving
+#define TRACKING_PERIOD_STOPPED_DEFAULT 300 // 300 seconds while the vehicle is stopped/parked
+#define TRACKING_PERIOD_MIN_SEC 5    // Minimum time between reports
+#define TRACKING_PERIOD_MAX_SEC 3600 // Maximum time between reports
 
-/* Chu kỳ gửi bản tin 6 dừng đỗ (giây) — Config cmd 26 */
+/* Interval for sending parked-stop frame 6 (seconds) — Config cmd 26 */
 #define PARK_REPORT_PERIOD_SEC_DEFAULT 60
 #define PARK_REPORT_PERIOD_SEC_MAX 900
 
-/* Bản tin 5 — thời gian làm việc lái xe */
+/* Frame 5 — driver work time */
 #define WORK_PERIODIC_SEC 60
-#define WORK_LOGOUT_STOP_SEC 900   /* dừng >= 15 phút → đăng xuất (5-3) */
-#define WORK_LXLT_LIMIT_MIN 240    /* LXLT quá 4 giờ */
+#define WORK_LOGOUT_STOP_SEC 900   /* stopped >= 15 minutes → logout (5-3) */
+#define WORK_LXLT_LIMIT_MIN 240    /* LXLT (continuous driving) over 4 hours */
 #define NASA_DEFAULT_DRIVER_NAME    "HO VA TEN LAI XE"
 #define NASA_DEFAULT_DRIVER_LICENSE "GIAYPHEPXE"
 
-/* Ngưỡng vận tốc phân biệt chạy/dừng (km/h) — Config cmd 10 */
+/* Speed threshold to distinguish moving/stopped (km/h) — Config cmd 10 */
 #define TRACKING_SPEED_THRESHOLD_DEFAULT 3
 
-/* Hệ số đổi đơn vị tốc độ GPS (knots) sang km/h */
+/* GPS speed unit conversion factor (knots) to km/h */
 #define KNOTS_TO_KMH 1.852
 
-#define ERROR_RETRY_DELAY_SEC 30 // Thời gian retry khi báo cáo thất bại
-#define APP_STARTUP_DELAY_SEC 5  // Thời gian delay sau khi khởi động
-#define TASK_BASE_SLEEP_TICKS (HAL_TICKS_PER_SEC) // Số tick cơ bản
+#define ERROR_RETRY_DELAY_SEC 30 // Retry delay when a report fails
+#define APP_STARTUP_DELAY_SEC 5  // Delay after startup
+#define TASK_BASE_SLEEP_TICKS (HAL_TICKS_PER_SEC) // Base tick count
 
 /* Login ACK timeout */
-#define NASA_LOGIN_ACK_TIMEOUT_SEC 30 // Thời gian chờ ACK khi đăng nhập
+#define NASA_LOGIN_ACK_TIMEOUT_SEC 30 // ACK wait time at login
 
 /* NTP / GNSS */
 #define NASA_NTP_SERVER "pool.ntp.org"
 #define NASA_NTP_TIMEZONE_PARAM 28
 #define NASA_GNSS_UTC_OFFSET_HOURS 7
-/* RTC lệch quá ngần này giây so với giờ GNSS / giờ Server (ACK đăng nhập) thì
- * ghi lại. Trước đây chỉ ghi khi RTC chưa có giờ: modem tự đặt sai (log
- * 18/11: lệch +1 giờ sau mất nguồn) thì sai mãi */
+/* If the RTC drifts by more than this many seconds from GNSS time / Server time (login ACK),
+ * rewrite it. Previously it was written only when the RTC had no time: if the modem set it
+ * incorrectly (log 18/11: +1 hour after power loss) it stayed wrong */
 #define RTC_MAX_DRIFT_SEC 60
-/* Reset bộ đếm ngày (km ngày, msgId...) theo RTC ở mọi trạng thái, không chờ
- * đăng nhập. Sau khởi động chỉ tin ngày của RTC khi đã có giờ GNSS / giờ Server,
- * hoặc đã chạy quá ngần này giây (không có mạng lẫn GNSS vẫn phải sang ngày) */
+/* Reset daily counters (daily km, msgId...) from the RTC in every state, without waiting
+ * for login. After boot, trust the RTC date only once GNSS time / Server time is available,
+ * or after this many seconds of uptime (must still roll the day with neither network nor GNSS) */
 #define DAY_RTC_TRUST_UPTIME_SEC 600
 #define NASA_GNSS_TIME_MAX_AGE_SEC 120
 #define NASA_NTP_MSGQ_WAIT_MS 120000u
@@ -52,181 +52,181 @@
 #define NASA_NITZ_ENABLE_VALUE 1
 #define NASA_SERVER_CMD_BUF_SIZE 1024
 
-/* Rút / cắm SIM không có URC (app_sim.c) */
-#define SIM_POLL_SEC 5                 // Chu kỳ hỏi trạng thái SIM
-#define SIM_ABSENT_CONFIRM 2           // Số lần liên tiếp không sẵn sàng mới coi là rút SIM
-#define SIM_REDETECT_AFTER_SEC 30      // Mất SIM bao lâu thì bắt đầu tắt / bật sóng
-#define SIM_REDETECT_INTERVAL_SEC 60   // Chu kỳ tắt / bật sóng khi vẫn chưa thấy SIM
-#define SIM_RADIO_OFF_SEC 3            // Thời gian tắt sóng mỗi lần
-#define SIM_RADIO_ON_RETRY 3           // Số lần thử CFUN=1 liền nhau (cách 1 s); vẫn lỗi thì thử lại mỗi SIM_POLL_SEC
-#define SIM_ICCID_CHECK_SEC 60         // Chu kỳ so ICCID để phát hiện đổi SIM nhanh
+/* SIM insert / remove without URC (app_sim.c) */
+#define SIM_POLL_SEC 5                 // SIM status poll interval
+#define SIM_ABSENT_CONFIRM 2           // Consecutive not-ready polls before treating as SIM removed
+#define SIM_REDETECT_AFTER_SEC 30      // How long after SIM loss before starting radio off / on
+#define SIM_REDETECT_INTERVAL_SEC 60   // Radio off / on interval while the SIM is still missing
+#define SIM_RADIO_OFF_SEC 3            // Radio-off duration each cycle
+#define SIM_RADIO_ON_RETRY 3           // Consecutive CFUN=1 attempts (1 s apart); if still failing, retry every SIM_POLL_SEC
+#define SIM_ICCID_CHECK_SEC 60         // ICCID compare interval to detect a quick SIM swap
 #define NASA_SERVER_RECV_TIMEOUT_US 0
 
-#define PARK_STOP_CONFIRM_SEC 3 // Thời gian xác nhận dừng đỗ
-#define ACC_DEBOUNCE_CYCLES 6   // Số chu kỳ debounce cho ACC
+#define PARK_STOP_CONFIRM_SEC 3 // Parked-stop confirmation time
+#define ACC_DEBOUNCE_CYCLES 6   // ACC debounce cycle count
 
-/* Ngưỡng góc lái — gửi dày hơn khi cua */
-#define HEADING_THRESHOLD_SHARP_DEG 30.0 // Góc cua gấp
-#define HEADING_THRESHOLD_TURN_DEG 15.0  // Góc cua
-#define HEADING_PERIOD_SHARP_SEC 2       // Giảm chu kỳ khi cua gấp
-#define HEADING_PERIOD_TURN_FACTOR 0.5   // Giảm chu kỳ khi cua
-#define HEADING_MIN_SPEED_KPH 3.0 // Vận tốc tối thiểu để phát hiện góc lái (trước 8: bỏ sót cua chậm ở ngã rẽ)
-/* Xác nhận vào cua bằng gia tốc ngang của LIS3DSH (app_nasa.c TurnPoll): rút
- * ngắn chu kỳ gửi ngay khi xe bắt đầu cua, không chờ hướng GPS lệch đủ 15° / 30°.
- * Gia tốc ngang = v x tốc độ quay: 40 km/h quay 6°/s ~ 120 mg, 12°/s ~ 250 mg. */
+/* Heading thresholds — send more often when turning */
+#define HEADING_THRESHOLD_SHARP_DEG 30.0 // Sharp-turn angle
+#define HEADING_THRESHOLD_TURN_DEG 15.0  // Turn angle
+#define HEADING_PERIOD_SHARP_SEC 2       // Reduce interval on a sharp turn
+#define HEADING_PERIOD_TURN_FACTOR 0.5   // Reduce interval on a turn
+#define HEADING_MIN_SPEED_KPH 3.0 // Minimum speed to detect heading change (was 8: missed slow turns at intersections)
+/* Confirm a turn from LIS3DSH lateral acceleration (app_nasa.c TurnPoll): shorten
+ * the send interval as soon as the vehicle starts turning, without waiting for GPS heading to change by 15° / 30°.
+ * Lateral acceleration = v x yaw rate: 40 km/h turning 6°/s ~ 120 mg, 12°/s ~ 250 mg. */
 #define ACCEL_TURN_ENABLE 1
-#define ACCEL_TURN_MG 120             // >= ngưỡng này: cua -> chu kỳ chạy x HEADING_PERIOD_TURN_FACTOR
-#define ACCEL_TURN_SHARP_MG 250       // >= ngưỡng này: cua gấp -> HEADING_PERIOD_SHARP_SEC
-#define ACCEL_TURN_CONFIRM_SEC 2      // mức cao hơn giữ ngần này giây (vòng 1 s) mới nhận
-#define ACCEL_TURN_RELEASE_SEC 2      // hết cua giữ ngần này giây mới trả chu kỳ thường
-#define ACCEL_TURN_GRAVITY_TAU_SEC 60 // hằng số lọc trọng lực lúc xe chạy (giây)
+#define ACCEL_TURN_MG 120             // >= this threshold: turn -> moving interval x HEADING_PERIOD_TURN_FACTOR
+#define ACCEL_TURN_SHARP_MG 250       // >= this threshold: sharp turn -> HEADING_PERIOD_SHARP_SEC
+#define ACCEL_TURN_CONFIRM_SEC 2      // higher level must hold this many seconds (1 s loop) before accepting
+#define ACCEL_TURN_RELEASE_SEC 2      // after the turn ends, hold this many seconds before restoring the normal interval
+#define ACCEL_TURN_GRAVITY_TAU_SEC 60 // gravity filter time constant while moving (seconds)
 
 /* Odometer */
-#define ODOM_MIN_DIST_KM 0.001       // Quãng đường tối thiểu để tính Odometer
-#define ODOM_MAX_JUMP_FACTOR 3.0     // Hệ số nhảy Odometer tối đa
-#define ODOM_MAX_STATIONARY_KM 0.100 // Quãng đường tối đa khi dừng đỗ
-#define ODOM_GPS_LOSS_TIMEOUT_SEC 30 // Thời gian GPS mất để reset Odometer
-#define ODOM_JUMP_MIN_CALC_SPEED_KPH 30.0 // Ngưỡng vận tốc sàn tối thiểu để tính maxDist cho Jump Filter
-/* Lưu km ngày (kèm vị trí) khi đang chạy. Trước đây 60 s / 50 m: khởi động lại
- * giữa đường mất tới 60 s km và gửi lại vị trí cũ cách xa (nhảy lùi) */
-#define ODOM_SAVE_INTERVAL_SEC 10     // Khoảng cách tối thiểu giữa 2 lần lưu km ngày khi đang chạy
-#define ODOM_SAVE_MIN_DELTA_KM 0.02  // Chỉ lưu khi km ngày đổi ít nhất 20 m (khi xe dừng: lưu mọi thay đổi)
-#define ODOM_RESTORE_MAX_KM 5000.0   // Km ngày đọc lại lớn hơn mức này coi là hỏng
-/* Sau khởi động lại: cộng quãng từ vị trí lưu cùng km tới fix đầu tiên nếu lần
- * lưu cuối cách <= ODOM_BOOT_BRIDGE_MAX_SEC (theo RTC) và tốc độ trung bình
- * không quá ODOM_BOOT_BRIDGE_MAX_KPH */
+#define ODOM_MIN_DIST_KM 0.001       // Minimum distance to count toward the odometer
+#define ODOM_MAX_JUMP_FACTOR 3.0     // Maximum odometer jump factor
+#define ODOM_MAX_STATIONARY_KM 0.100 // Maximum distance while stopped/parked
+#define ODOM_GPS_LOSS_TIMEOUT_SEC 30 // GPS-loss time before resetting the odometer
+#define ODOM_JUMP_MIN_CALC_SPEED_KPH 30.0 // Minimum floor speed used to compute maxDist for the jump filter
+/* Save daily km (with position) while moving. Previously 60 s / 50 m: a reboot
+ * mid-route could lose up to 60 s of km and resend an old distant position (jump backward) */
+#define ODOM_SAVE_INTERVAL_SEC 10     // Minimum interval between daily-km saves while moving
+#define ODOM_SAVE_MIN_DELTA_KM 0.02  // Save only when daily km changes by at least 20 m (when stopped: save every change)
+#define ODOM_RESTORE_MAX_KM 5000.0   // Reloaded daily km above this is treated as corrupt
+/* After reboot: add the distance from the position saved with km to the first fix if the last
+ * save is <= ODOM_BOOT_BRIDGE_MAX_SEC ago (by RTC) and average speed
+ * does not exceed ODOM_BOOT_BRIDGE_MAX_KPH */
 #define ODOM_BOOT_BRIDGE_MAX_SEC 600
 #define ODOM_BOOT_BRIDGE_MAX_KPH 130
 
-#define MOVING_CONFIRM_SEC 3   // Thời gian xác nhận trạng thái di chuyển
-#define STOPPED_CONFIRM_SEC 10 // Thời gian xác nhận trạng thái dừng đỗ (khớp Park)
-#define PARKED_CONFIRM_SEC 600 // Thời gian dừng liên tục (10 phút = 600s) xác nhận Đỗ (accMode 0 hoặc fallback)
-#define PARK_FRAME_GUARD_SEC 5 // Thời gian tối thiểu (5s) hoãn phát bản tin 6-3 sau khi phát 6-1
+#define MOVING_CONFIRM_SEC 3   // Moving-state confirmation time
+#define STOPPED_CONFIRM_SEC 10 // Stopped-state confirmation time (matches Park)
+#define PARKED_CONFIRM_SEC 600 // Continuous stop (10 minutes = 600s) to confirm Parked (accMode 0 or fallback)
+#define PARK_FRAME_GUARD_SEC 5 // Minimum time (5s) to delay sending frame 6-3 after sending 6-1
 
-/* Dịch chuyển thực khỏi điểm neo tối thiểu để xác nhận xe chạy (chống nhiễu
- * GPS khi đỗ — nhiễu đô thị có thể báo tốc độ tới 26 km/h nhưng vị trí chỉ
- * quẩn quanh điểm đỗ) */
+/* Minimum real displacement from the anchor point to confirm the vehicle is moving (reject GPS
+ * noise while parked — urban noise can report speeds up to 26 km/h while the position only
+ * wanders around the parking point) */
 #define MOVING_MIN_DISPLACEMENT_KM 0.015 // 15 m
-/* Chống nhiễu vận tốc khi ACC bật mà xe đứng yên (dừng chưa tới mức đỗ: đèn đỏ,
- * nổ máy chờ, accMode 0). Trước đây chỉ cần vận tốc GPS > ngưỡng (lệnh 10)
- * MOVING_CONFIRM_SEC giây là báo chạy. Nay thêm (app_gps.c FilterMovingStatus):
- *  - phải rời điểm neo (trung bình vị trí lúc đứng) >= MOVING_ACC_ON_MIN_DISPLACEMENT_KM
- *    trên MOVING_DISP_CONFIRM_SAMPLES mẫu liên tiếp. 0 = tắt, chỉ xét vận tốc như cũ;
- *  - mẫu HDOP > MOVING_START_MAX_HDOP hoặc ít hơn 5 vệ tinh không được tính là
- *    "vượt ngưỡng" khi xe đang dừng / đỗ (không ảnh hưởng xe đang chạy). 0 = tắt.
- * Quãng từ điểm neo tới lúc xác nhận chạy vẫn được cộng vào km (UpdateOdometer). */
+/* Reject speed noise when ACC is on but the vehicle is stationary (stopped but not yet parked: red light,
+ * idling, accMode 0). Previously GPS speed > threshold (command 10)
+ * for MOVING_CONFIRM_SEC seconds was enough to report moving. Now also (app_gps.c FilterMovingStatus):
+ *  - must leave the anchor (average position while stopped) by >= MOVING_ACC_ON_MIN_DISPLACEMENT_KM
+ *    over MOVING_DISP_CONFIRM_SAMPLES consecutive samples. 0 = off, speed-only as before;
+ *  - samples with HDOP > MOVING_START_MAX_HDOP or fewer than 5 satellites are not counted as
+ *    "over threshold" while the vehicle is stopped / parked (does not affect a vehicle already moving). 0 = off.
+ * Distance from the anchor until moving is confirmed is still added to km (UpdateOdometer). */
 #define MOVING_ACC_ON_MIN_DISPLACEMENT_KM 0.020 // 20 m
 #define MOVING_DISP_CONFIRM_SAMPLES 2
 #define MOVING_START_MAX_HDOP 4.0
-/* Chế độ vệ tinh (lệnh 3) — chip Unicorecomm bản trong nước, SDK chỉ có 3 chế độ */
+/* Satellite mode (command 3) — domestic Unicorecomm chip; the SDK only has 3 modes */
 #define GNSS_MODE_MIN 1
 #define GNSS_MODE_MAX 3
-#define GNSS_MODE_DEFAULT 1 // 1 = GPS + BeiDou + QZSS (nhiều vệ tinh nhất)
+#define GNSS_MODE_DEFAULT 1 // 1 = GPS + BeiDou + QZSS (most satellites)
 
-/* Chế độ giữ tĩnh của chip GNSS ($CFGDYN): tốc độ dưới ngưỡng thì chip giữ vị
- * trí, chống trôi khi dừng. 100 cm/s = 3,6 km/h, khớp ngưỡng chạy/dừng 3 km/h. 0 = tắt */
+/* GNSS chip static-hold mode ($CFGDYN): below the speed threshold the chip holds
+ * position, preventing drift while stopped. 100 cm/s = 3.6 km/h, matching the 3 km/h moving/stopped threshold. 0 = off */
 #define GNSS_STATIC_HOLD_CMS 100
 
-/* AGPS (tăng tốc bắt vệ tinh). Nhà sản xuất khuyến cáo <= 12 lần/ngày, gọi dày hơn có thể treo */
+/* AGPS (faster satellite acquisition). Manufacturer recommends <= 12 times/day; calling more often can hang */
 #define AGPS_ENABLE 1
-#define AGPS_NO_FIX_WAIT_SEC 60      // Có mạng mà chưa có fix sau ngần này giây (từ lúc bật) thì tải AGPS
-#define AGPS_MIN_INTERVAL_SEC 7200   // Tối thiểu 2 giờ giữa 2 lần tải
+#define AGPS_NO_FIX_WAIT_SEC 60      // Network up but no fix after this many seconds (from power-on) then download AGPS
+#define AGPS_MIN_INTERVAL_SEC 7200   // Minimum 2 hours between downloads
 
-/* Vị trí khi mất GPS. Fix cũ hơn GPS_FIX_STALE_SEC (GNSS im lặng / đang tắt lúc
- * ngủ) không còn coi là hợp lệ: gửi vị trí giữ lại, tốc độ 0, số vệ tinh 0. */
+/* Position when GPS is lost. A fix older than GPS_FIX_STALE_SEC (GNSS silent / powered off during
+ * sleep) is no longer treated as valid: send the held position, speed 0, satellite count 0. */
 #define GPS_FIX_STALE_SEC 5
-/* Vị trí hợp lệ cuối lưu ra NASA_POS_FILE để khởi động lại không gửi 0,0.
- * Chỉ ghi khi đã dời >= POS_SAVE_MIN_KM, và khi xe dừng hoặc đã qua
- * POS_SAVE_INTERVAL_SEC lúc đang chạy (giảm ghi flash). */
+/* Last valid position is saved to NASA_POS_FILE so a reboot does not send 0,0.
+ * Written only after moving >= POS_SAVE_MIN_KM, and when the vehicle is stopped or
+ * POS_SAVE_INTERVAL_SEC has elapsed while moving (reduce flash writes). */
 #define POS_SAVE_MIN_KM 0.03
 #define POS_SAVE_INTERVAL_SEC 300
 
-/* LBS (vị trí theo trạm phát sóng, AT+CLBS / sAPI_LocGet) khi mất GPS. Chỉ hỏi
- * khi đang có phiên với Server, mất fix >= LBS_NO_FIX_WAIT_SEC và: chưa có vị
- * trí nào, hoặc xe đang chạy / ACC bật (có thể đã đi xa vị trí giữ lại). Độ
- * chính xác cỡ vài trăm mét: không cộng odometer, không đổi trạng thái chạy / dừng. */
+/* LBS (cell-tower position, AT+CLBS / sAPI_LocGet) when GPS is lost. Query only
+ * while a Server session is active, fix lost >= LBS_NO_FIX_WAIT_SEC, and: no position
+ * yet, or the vehicle is moving / ACC on (may have moved far from the held position). Accuracy
+ * is a few hundred meters: do not add to the odometer, do not change moving / stopped state. */
 #define LBS_ENABLE 1
-#define LBS_NO_FIX_WAIT_SEC 60       // Mất fix ngần này giây mới hỏi LBS
-#define LBS_INTERVAL_SEC 300         // Giữa 2 lần hỏi khi lần trước thành công
-#define LBS_RETRY_SEC 120            // Giữa 2 lần hỏi khi lần trước lỗi
-#define LBS_TIMEOUT_SEC 30           // Chờ kết quả tối đa (tài liệu: 9 s)
-#define LBS_MAX_ACC_M 3000           // Bỏ kết quả kém chính xác hơn mức này
-#define LBS_MAX_PER_DAY 120          // Tối đa số lần hỏi trong 24 giờ chạy máy
+#define LBS_NO_FIX_WAIT_SEC 60       // Query LBS only after this many seconds without a fix
+#define LBS_INTERVAL_SEC 300         // Interval between queries when the previous one succeeded
+#define LBS_RETRY_SEC 120            // Interval between queries when the previous one failed
+#define LBS_TIMEOUT_SEC 30           // Maximum wait for a result (documentation: 9 s)
+#define LBS_MAX_ACC_M 3000           // Discard results less accurate than this
+#define LBS_MAX_PER_DAY 120          // Maximum queries in 24 hours of device runtime
 
-/* Watchdog phần cứng (simcom_wtd.h): task gpio_status nuôi mỗi 0,5 s; chỉ bật sau
- * khi NASA_Init xong (quét flash backup lúc khởi động có thể lâu) */
+/* Hardware watchdog (simcom_wtd.h): gpio_status task feeds every 0.5 s; enabled only after
+ * NASA_Init finishes (backup flash scan at boot can take a while) */
 #define HW_WDT_ENABLE 1
-#define HW_WDT_PERIOD_REG 0x04       // Chu kỳ watchdog phần cứng: 0x04 = 16 giây (theo demo SDK)
-#define GNSS_NO_URC_RESTART_SEC 60   // Không có URC GNSS nào ngần này giây thì tắt / bật lại GNSS
-#define GNSS_TASK_HANG_SEC 120       // gnss_task không chạy vòng nào ngần này giây = treo -> ngừng nuôi watchdog
+#define HW_WDT_PERIOD_REG 0x04       // Hardware watchdog period: 0x04 = 16 seconds (per SDK demo)
+#define GNSS_NO_URC_RESTART_SEC 60   // No GNSS URC for this many seconds then power GNSS off / on
+#define GNSS_TASK_HANG_SEC 120       // gnss_task ran no loop for this many seconds = hung -> stop feeding the watchdog
 
-/* Server im: không nhận được byte nào từ Server ngần này giây thì ngắt và kết
- * nối lại (Server chỉ trả ACK đăng nhập; kết nối TCP nửa mở vẫn gửi được vào
- * bộ đệm nên không báo lỗi). 0 = tắt */
+/* Silent Server: no bytes received from the Server for this many seconds then disconnect and
+ * reconnect (the Server only returns the login ACK; a half-open TCP connection can still send into
+ * the buffer so it does not report an error). 0 = off */
 #define SERVER_SILENT_RECONNECT_SEC 0
 
-/* Ngủ sâu tiết kiệm ắc quy xe (app_nasa.c, SleepPoll / SleepDeepStep): ACC tắt và xe
- * đứng yên liên tục quá thời gian chờ thì gửi bản tin cuối, ngắt Server, tắt sóng
- * (CFUN=4), tắt GNSS, tắt LED, dừng mọi tác vụ và cho module vào sleep
- * (sAPI_SystemSleepSet). Lúc ngủ chỉ còn nasa_reporter thức mỗi SLEEP_POLL_SEC giây
- * để đọc chân ACC, ngắt cảm biến gia tốc và nuôi watchdog; các task khác chờ
- * SLEEP_IDLE_TASK_SEC giây / lần hoặc tới khi được đánh thức. Chỉ ACC bật hoặc
- * rung (LIS3DSH) đánh thức hẳn; SMS / lệnh Server không tới được vì sóng tắt, trừ
- * lúc thức định kỳ. Chỉ ngủ khi tin được dây ACC (accMode 1, hoặc 2 và dây đã từng
- * báo ON). Bật / tắt, thời gian chờ và chu kỳ thức định kỳ chỉnh bằng lệnh 42. */
+/* Deep sleep to save vehicle battery (app_nasa.c, SleepPoll / SleepDeepStep): ACC off and vehicle
+ * stationary continuously past the wait time then send a last frame, disconnect Server, turn radio off
+ * (CFUN=4), turn GNSS off, turn LEDs off, stop all tasks, and put the module into sleep
+ * (sAPI_SystemSleepSet). While sleeping only nasa_reporter wakes every SLEEP_POLL_SEC seconds
+ * to read the ACC pin, accelerometer interrupt, and feed the watchdog; other tasks wait
+ * SLEEP_IDLE_TASK_SEC seconds / cycle or until woken. Only ACC on or
+ * vibration (LIS3DSH) fully wakes; SMS / Server commands cannot arrive because the radio is off, except
+ * during a periodic wake. Sleep only when the ACC wire is trusted (accMode 1, or 2 and the wire has
+ * previously reported ON). Enable / disable, wait time, and periodic wake interval are set by command 42. */
 #define SLEEP_ENABLE_DEFAULT 1
-#define SLEEP_DELAY_SEC_DEFAULT 1800       // ACC tắt + đứng yên 30 phút thì ngủ
+#define SLEEP_DELAY_SEC_DEFAULT 1800       // ACC off + stationary 30 minutes then sleep
 #define SLEEP_DELAY_SEC_MIN 60
 #define SLEEP_DELAY_SEC_MAX 86400
-/* Thức định kỳ lúc ngủ (SleepPoll): mỗi chu kỳ bật sóng + GNSS, kết nối, đăng
- * nhập, gửi 1 bản tin vị trí (phát bù điểm mù nếu có) rồi ngủ lại ngay; không
- * kết nối được trong SLEEP_PERIODIC_AWAKE_MAX_SEC thì lưu vị trí vào điểm mù và
- * ngủ lại. Đang thức định kỳ mà ACC bật / xe chạy / có lệnh thì thành thức hẳn.
- * Chu kỳ tính từ lúc vào ngủ. 0 = tắt (không gửi bản tin định kỳ).
- * Lưu ở khóa slpp (khóa slpw cũ = 3600 lúc chưa dùng, bỏ qua để nhận mặc định mới). */
+/* Periodic wake while sleeping (SleepPoll): each cycle turn radio + GNSS on, connect, log
+ * in, send 1 position frame (replay black-box points if any) then sleep again immediately; if
+ * connection fails within SLEEP_PERIODIC_AWAKE_MAX_SEC, store the position as a black-box point and
+ * sleep again. If ACC turns on / vehicle moves / a command arrives during a periodic wake, stay fully awake.
+ * The period is counted from entering sleep. 0 = off (no periodic frames).
+ * Stored under key slpp (old key slpw = 3600 while unused; ignore it so the new default applies). */
 #define SLEEP_WAKE_PERIOD_SEC_DEFAULT (6 * 3600)
 #define SLEEP_WAKE_PERIOD_SEC_MIN 300
 #define SLEEP_WAKE_PERIOD_SEC_MAX 86400
-#define SLEEP_PERIODIC_AWAKE_MAX_SEC 180   // Thức định kỳ tối đa ngần này giây (chờ mạng + đăng nhập + gửi)
-#define SLEEP_EVENT_HOLD_SEC 120           // Thức vì rung / ngắt ACC giả: thức ít nhất ngần này giây rồi mới ngủ lại
-#define SLEEP_POLL_SEC 8                   // Đang ngủ: nasa_reporter thức mỗi 8 s đọc ACC / cảm biến, nuôi watchdog phần cứng (16 s)
-#define SLEEP_IDLE_TASK_SEC 60             // Đang ngủ: gpio_status, gnss_task, SmsRecvTask, agps, ntp chờ ngần này giây / lần (thức sớm khi được đánh thức)
-#define SLEEP_ACC_CONFIRM_TICKS 20         // Chân ACC mức bật: đọc lại sau 100 ms cho chắc rồi mới thức
-#define SLEEP_STATUS_LOG_SEC 600           // Đang ngủ: log cờ sleep / USB / điện áp mỗi ngần này giây (đối chiếu khi đo dòng). 0 = tắt
-/* Ắc quy yếu (đo khi ACC tắt, lúc thức): dưới ngưỡng SLEEP_LOW_BATT_CONFIRM lần
- * liên tiếp thì ngủ sau SLEEP_LOW_BATT_DELAY_SEC thay vì chờ đủ thời gian cấu
- * hình. Hết yếu khi lên trên ngưỡng + 0,3 V. 0 = tắt. Ngưỡng cho xe 12 V; xe
- * 24 V không bao giờ chạm. */
+#define SLEEP_PERIODIC_AWAKE_MAX_SEC 180   // Periodic wake lasts at most this many seconds (wait for network + login + send)
+#define SLEEP_EVENT_HOLD_SEC 120           // Wake from vibration / false ACC interrupt: stay awake at least this many seconds before sleeping again
+#define SLEEP_POLL_SEC 8                   // While sleeping: nasa_reporter wakes every 8 s to read ACC / sensor and feed the hardware watchdog (16 s)
+#define SLEEP_IDLE_TASK_SEC 60             // While sleeping: gpio_status, gnss_task, SmsRecvTask, agps, ntp wait this many seconds / cycle (wake early if signaled)
+#define SLEEP_ACC_CONFIRM_TICKS 20         // ACC pin at on level: re-read after 100 ms to confirm, then wake
+#define SLEEP_STATUS_LOG_SEC 600           // While sleeping: log sleep / USB / voltage flags every this many seconds (for current-draw checks). 0 = off
+/* Weak battery (measured with ACC off, while awake): below the threshold SLEEP_LOW_BATT_CONFIRM
+ * consecutive times then sleep after SLEEP_LOW_BATT_DELAY_SEC instead of waiting the full configured
+ * time. Cleared when voltage rises above threshold + 0.3 V. 0 = off. Threshold is for 12 V vehicles; 24 V
+ * vehicles never reach it. */
 #define SLEEP_LOW_BATT_VOLT 11.0f
 #define SLEEP_LOW_BATT_HYST_VOLT 0.3f
 #define SLEEP_LOW_BATT_CONFIRM 3
 #define SLEEP_LOW_BATT_DELAY_SEC 60
 
-/* Log debug GNSS / AGPS: thời gian có fix, mất / có lại fix, lý do chưa tải AGPS,
- * trạng thái định kỳ ([GNSS/Stat]). 0 = tắt khi phát hành nếu log quá nhiều */
+/* GNSS / AGPS debug log: time to fix, fix lost / regained, reason AGPS was not downloaded,
+ * periodic status ([GNSS/Stat]). 0 = disable for release if the log is too noisy */
 #define GNSS_DEBUG 1
-#define GNSS_DEBUG_STATUS_SEC 30     // Chu kỳ in [GNSS/Stat] và lý do bỏ qua AGPS
+#define GNSS_DEBUG_STATUS_SEC 30     // Interval for printing [GNSS/Stat] and AGPS skip reasons
 
-/* Điểm neo khi đứng yên = trung bình các mẫu GPS tốt (app_gps.c ApplyStationaryAnchor) */
-#define ANCHOR_MAX_HDOP 2.5                // Mẫu HDOP lớn hơn không gộp vào điểm neo
-#define ANCHOR_OUTLIER_KM 0.025            // Mẫu cách trung bình hơn 25 m bị bỏ (nhiễu đa đường)
-#define ANCHOR_MIN_SAMPLES_FOR_REJECT 10   // Chưa đủ số mẫu này thì chưa loại mẫu xa
-#define ANCHOR_RESTART_REJECTS 30          // 30 mẫu tốt liên tiếp bị loại thì làm lại điểm neo
-#define ANCHOR_MAX_SAMPLES 900            // Đủ 15 phút mẫu (1 mẫu/giây) thì giữ cố định điểm neo
+/* Stationary anchor = average of good GPS samples (app_gps.c ApplyStationaryAnchor) */
+#define ANCHOR_MAX_HDOP 2.5                // Samples with larger HDOP are not merged into the anchor
+#define ANCHOR_OUTLIER_KM 0.025            // Samples more than 25 m from the average are dropped (multipath noise)
+#define ANCHOR_MIN_SAMPLES_FOR_REJECT 10   // Do not reject far samples until this many samples exist
+#define ANCHOR_RESTART_REJECTS 30          // 30 consecutive good samples rejected then rebuild the anchor
+#define ANCHOR_MAX_SAMPLES 900            // After 15 minutes of samples (1 sample/second) keep the anchor fixed
 
-/* ACC tắt mà xe bị dời xa điểm neo hơn ngưỡng này (kéo / chở xe) mới thoát đỗ */
+/* ACC off and the vehicle is moved farther from the anchor than this (tow / carry) then leave parked */
 #define PARKED_ACC_OFF_MIN_DISPLACEMENT_KM 0.150 // 150 m
 
 /*
- * Quy tắc accMode (Config cmd 8):
- *  - accMode == 0 (GPS Speed only): Đỗ khi dừng liên tục >= PARKED_CONFIRM_SEC (600s).
- *  - accMode == 1 (Wire ACC only + Fallback): ACC OFF -> COASTING_TO_PARK -> PARKED khi speed <= thresh. Fallback 600s.
- *  - accMode == 2 (Hybrid ACC): như accMode 1 nếu dây ACC đã từng báo ON từ lúc khởi động;
- *    nếu chưa (xe không đấu dây) thì chạy theo vận tốc như accMode 0.
- *  - Chưa đọc được chân ACC lần nào: không coi là ACC OFF, chạy theo vận tốc.
+ * accMode rules (Config cmd 8):
+ *  - accMode == 0 (GPS Speed only): Parked after continuous stop >= PARKED_CONFIRM_SEC (600s).
+ *  - accMode == 1 (Wire ACC only + Fallback): ACC OFF -> COASTING_TO_PARK -> PARKED when speed <= thresh. Fallback 600s.
+ *  - accMode == 2 (Hybrid ACC): same as accMode 1 if the ACC wire has reported ON since boot;
+ *    if not (vehicle has no ACC wire) then follow speed as in accMode 0.
+ *  - ACC pin never read yet: do not treat as ACC OFF, follow speed.
  */
 
-/* Phiên bản thiết bị RV26 / A7677S */
+/* Device version RV26 / A7677S */
 #define NASA_DEVICE_NAME "RV4G"
 #define NASA_HW_CODE "v1.0"
 #define NASA_FW_CODE "v1.11.261123"
@@ -234,135 +234,135 @@
 #define NASA_SERVER_PORT_DEFAULT 2590
 #define NASA_PDP_ID 1
 
-/* FOTA — cập nhật firmware từ URL (Config cmd 33): tên file customer_app.bin
- * → cập nhật ứng dụng; tên khác (vd system_patch.bin) → cập nhật hệ thống */
+/* FOTA — firmware update from URL (Config cmd 33): filename customer_app.bin
+ * → application update; any other name (e.g. system_patch.bin) → system update */
 #define FOTA_APP_FILE_NAME "customer_app.bin"
-/* FOTA hệ thống: hết giờ nếu không có tiến triển. Phải đủ dài: sau khi nhận
- * ~64 KB đầu, SDK tạm ngừng nhận để kiểm tra firmware cũ (nhiều phút, không
- * gọi callback) rồi mới tải tiếp. */
+/* System FOTA: timeout if there is no progress. Must be long enough: after receiving
+ * the first ~64 KB, the SDK pauses reception to check the old firmware (several minutes, no
+ * callback) then continues downloading. */
 #define FOTA_SYS_STALL_SEC 1200
-#define FOTA_URL_MAX_LEN 200       // Độ dài URL tối đa (kể cả scheme)
-#define FOTA_START_DELAY_SEC 3     // Chờ gửi xong phản hồi lệnh rồi mới bắt đầu tải
-#define FOTA_MAX_ATTEMPTS 3        // Số lần thử tải lại khi lỗi
-#define FOTA_RETRY_DELAY_SEC 10    // Thời gian chờ giữa các lần thử
-#define FOTA_RECV_TIMEOUT_MS 5000  // Timeout chờ dữ liệu từ server
-#define FOTA_ERR_CRC (-100)        // Tải xong nhưng gói sai CRC
-#define FOTA_ERR_SYS_FAIL (-101)   // FOTA hệ thống: SDK báo tải/kiểm tra lỗi
-#define FOTA_ERR_SYS_TIMEOUT (-102) // FOTA hệ thống: không có tiến triển
+#define FOTA_URL_MAX_LEN 200       // Maximum URL length (including scheme)
+#define FOTA_START_DELAY_SEC 3     // Wait until the command reply is sent before starting the download
+#define FOTA_MAX_ATTEMPTS 3        // Download retry count on error
+#define FOTA_RETRY_DELAY_SEC 10    // Wait time between retries
+#define FOTA_RECV_TIMEOUT_MS 5000  // Timeout waiting for server data
+#define FOTA_ERR_CRC (-100)        // Download finished but package CRC is wrong
+#define FOTA_ERR_SYS_FAIL (-101)   // System FOTA: SDK reported download/verify failure
+#define FOTA_ERR_SYS_TIMEOUT (-102) // System FOTA: no progress
 
-/* Điện áp acquy: ngưỡng bình yếu (Volt) */
+/* Battery voltage: weak-battery threshold (Volt) */
 #define NASA_BATTERY_LOW_VOLT 10.5f
 
-/* Đo điện áp nguồn (NASA_GetVoltage): VIN qua cầu chia R2 220k / R3 10k (board
- * thực tế; sơ đồ ghi 7,5k nhưng đã kiểm tra là 10k), kẹp BAT54S lên VDD_1V8,
- * vào chân ADC2 của module. ADC đo tới ~1,2 V -> tối đa 1200 mV x 23 = 27,6 V:
- * xe 24 V nổ máy (sạc 27,6..28,8 V) sẽ chạm trần (báo ">=27.6V").
- * Log UART 18/11: ADC2 ổn định 556..560 mV ở nguồn 12,1 V (x23 = 12,8 V);
- * ADC1 thả nổi (619 -> 1198 mV). Hiệu chỉnh: hệ số = V đồng hồ / (adc2 mV / 1000),
- * xem mV thô bằng tin nhắn sa,42. */
-/* VOLT_ADC_CHANNEL (kênh ADC nối ADC_VIN): board_pins.h */
+/* Supply voltage measurement (NASA_GetVoltage): VIN through divider R2 220k / R3 10k (actual
+ * board; schematic says 7.5k but it was verified as 10k), BAT54S clamp to VDD_1V8,
+ * into module ADC2. ADC measures up to ~1.2 V -> max 1200 mV x 23 = 27.6 V:
+ * a 24 V vehicle with engine running (charging 27.6..28.8 V) will hit the ceiling (report ">=27.6V").
+ * UART log 18/11: ADC2 stable 556..560 mV at 12.1 V supply (x23 = 12.8 V);
+ * ADC1 floating (619 -> 1198 mV). Calibration: factor = meter V / (adc2 mV / 1000),
+ * inspect raw mV with SMS sa,42. */
+/* VOLT_ADC_CHANNEL (ADC channel connected to ADC_VIN): board_pins.h */
 #define VOLT_DIVIDER_RATIO 23.0f       // (R2 + R3) / R3 = (220k + 10k) / 10k
-#define VOLT_ADC_FULL_SCALE_MV 1200u   // ADC bão hòa ở mức này
-#define VOLT_ADC_SAT_MARGIN_MV 5u      // >= full scale - margin coi là bão hòa
-#define VOLT_ADC_SAMPLES 8             // lấy trung bình ngần này mẫu mỗi lần đo
-#define VOLT_FALLBACK_VOLT 12.0f       // mọi mẫu đọc lỗi (0 mV): dùng giá trị này
+#define VOLT_ADC_FULL_SCALE_MV 1200u   // ADC saturates at this level
+#define VOLT_ADC_SAT_MARGIN_MV 5u      // >= full scale - margin is treated as saturated
+#define VOLT_ADC_SAMPLES 8             // average this many samples per measurement
+#define VOLT_FALLBACK_VOLT 12.0f       // every sample read failed (0 mV): use this value
 #define NASA_SPEED_LIMIT_KPH    120 
 
-/* Khóa cấu hình / SĐT trung tâm — 0 = tắt (chưa dùng) */
+/* Config lock / central phone number — 0 = off (unused) */
 #define NASA_LOCK_FEATURE_ENABLE 0
 #define NASA_LOCK_AFTER_DAYS 10
 
-/* Cấu hình qua cổng COM ảo USB (app_com.c): gõ na,... / sa,... trên AT port.
- * Bật thì firmware nhận dữ liệu AT port; dòng "AT..." được chuyển cho module. 0 = tắt */
+/* Configuration over the USB virtual COM port (app_com.c): type na,... / sa,... on the AT port.
+ * When enabled the firmware receives AT-port data; lines starting with "AT..." are forwarded to the module. 0 = off */
 #define COM_CFG_ENABLE 1
-#define COM_ECHO 1                     // in lại ký tự gõ vào (terminal không tự echo)
+#define COM_ECHO 1                     // echo typed characters (terminal does not echo itself)
 
-/* File lưu cấu hình / backup trên FS nội bộ */
+/* Files storing config / backup on the internal FS */
 #define NASA_CFG_FILE "C:/rv26.cfg"
 #define NASA_BACKUP_FILE "C:/rv26_bak.dat"
-#define NASA_ODOM_FILE "C:/rv26_odo.dat" /* km trong ngày, đọc lại sau khi khởi động */
-#define NASA_POS_FILE "C:/rv26_pos.dat"  /* vị trí hợp lệ cuối, đọc lại sau khi khởi động */
-#define NASA_RST_FILE "C:/rv26_rst.dat"  /* lý do tự reset (NASA_SysReset), đọc và xóa lúc khởi động */
+#define NASA_ODOM_FILE "C:/rv26_odo.dat" /* daily km, reloaded after boot */
+#define NASA_POS_FILE "C:/rv26_pos.dat"  /* last valid position, reloaded after boot */
+#define NASA_RST_FILE "C:/rv26_rst.dat"  /* self-reset cause (NASA_SysReset), read and deleted at boot */
 
-/* Lý do tự reset, ghi vào NASA_RST_FILE trước khi reset; lần khởi động sau
- * đưa vào bản tin đăng nhập dạng R-<chính>.<mã>. Dải 60..69 không trùng mã
- * PMIC (R-x.<bật><tắt>, chữ số hàng chục <= 5). R-3.x không có mã nào ở dưới
- * (ví dụ R-3.38) = SDK tự reset ngoài các đường này. */
-#define RST_CAUSE_CMD_RESET     60  // lệnh "reset" / "reset#" (SMS, TCP)
-#define RST_CAUSE_CMD9          61  // lệnh 9
-#define RST_CAUSE_SCHEDULE      62  // lịch reset lệnh 32
-#define RST_CAUSE_NET_DISCONN   63  // mất kết nối Server > NET_DISCONN_RESET_SEC
-#define RST_CAUSE_FOTA          64  // FOTA tải xong
-#define RST_CAUSE_SWWDT         65  // nasa_reporter không chạy > 180 s (đang thức)
-#define RST_CAUSE_SWWDT_SLEEP   66  // nasa_reporter không chạy > 180 s (đang ngủ)
-#define RST_CAUSE_GNSS_HANG     67  // gnss_task treo -> ngừng nuôi watchdog phần cứng
-#define RST_CAUSE_ABORT         68  // abort(): crash / assert trong SDK / thư viện C
-/* Lịch reset lệnh 32: phải chạy ít nhất ngần này giây từ lúc bật (chống reset
- * lặp khi khởi động xong vẫn còn trong phút 0 của giờ hẹn) */
+/* Self-reset cause, written to NASA_RST_FILE before reset; the next boot
+ * puts it in the login frame as R-<primary>.<code>. Range 60..69 does not collide with
+ * PMIC codes (R-x.<on><off>, tens digit <= 5). R-3.x with no code below
+ * (e.g. R-3.38) = SDK reset itself outside these paths. */
+#define RST_CAUSE_CMD_RESET     60  // command "reset" / "reset#" (SMS, TCP)
+#define RST_CAUSE_CMD9          61  // command 9
+#define RST_CAUSE_SCHEDULE      62  // scheduled reset command 32
+#define RST_CAUSE_NET_DISCONN   63  // Server disconnect > NET_DISCONN_RESET_SEC
+#define RST_CAUSE_FOTA          64  // FOTA download finished
+#define RST_CAUSE_SWWDT         65  // nasa_reporter not running > 180 s (awake)
+#define RST_CAUSE_SWWDT_SLEEP   66  // nasa_reporter not running > 180 s (sleeping)
+#define RST_CAUSE_GNSS_HANG     67  // gnss_task hung -> stop feeding the hardware watchdog
+#define RST_CAUSE_ABORT         68  // abort(): crash / assert in SDK / C library
+/* Scheduled reset command 32: must run at least this many seconds from power-on (avoid repeated
+ * reset when boot finishes still inside minute 0 of the scheduled hour) */
 #define SCHEDULE_RESET_MIN_UPTIME_SEC 3600
 #define NASA_BACKUP_INTERVAL_SEC 10
 #define NASA_BACKUP_MAX_RECORDS 2000
 #define NASA_BACKUP_REPLAY_BURST 5 
 
-/* Chân GPIO, kênh SPI / I2C / ADC của module: port/<chip>/board_pins.h */
+/* Module GPIO pins, SPI / I2C / ADC channels: port/<chip>/board_pins.h */
 #include "board_pins.h"
 
 /*
- * Cảm biến gia tốc LIS3DSH qua I2C (drv_lis3dsh.c). CS nối Vdd_IO (chọn I2C);
- * driver tự dò địa chỉ 0x1E (SEL = GND, board RV26) rồi 0x1D (SEL = Vdd). Vdd_IO phải cùng
- * mức I/O của module (1.8 V), điện trở kéo lên SCL/SDA về Vdd_IO.
- *  - Kênh 0 = CI2C (pin37 SDA / pin38 SCL trên họ A767x) — đã xác nhận trên board
- *  - Không có cảm biến / lỗi: firmware chạy như cũ
+ * LIS3DSH accelerometer over I2C (drv_lis3dsh.c). CS tied to Vdd_IO (select I2C);
+ * the driver probes address 0x1E (SEL = GND, RV26 board) then 0x1D (SEL = Vdd). Vdd_IO must match
+ * the module I/O level (1.8 V); SCL/SDA pull-ups to Vdd_IO.
+ *  - Channel 0 = CI2C (pin37 SDA / pin38 SCL on the A767x family) — confirmed on the board
+ *  - No sensor / error: firmware continues as before
  */
 /* LIS3DSH_I2C_CHANNEL: board_pins.h */
 #ifndef LIS3DSH_ODR
-#define LIS3DSH_ODR LIS3DSH_ODR_25HZ // ~ vài chục µA; đủ cho phát hiện rung / di chuyển
+#define LIS3DSH_ODR LIS3DSH_ODR_25HZ // ~ a few tens of µA; enough for vibration / motion detection
 #endif
-#define ACCEL_LOG_SEC 10 // Đang thức: log X/Y/Z (mg) mỗi ngần này giây để kiểm tra lắp đặt. 0 = tắt
-/* Kiểm tra sức khỏe LIS3DSH lúc thức (app_nasa.c AccelHealthPoll, xem bằng sa,43):
- * WHO_AM_I, CTRL_REG4 còn đúng (mất = chip bị reset do sụt áp), dữ liệu không
- * đứng yên, |g| hợp lý. Lỗi -> khởi tạo lại; mất cảm biến -> thử lại định kỳ. */
-#define ACCEL_HEALTH_SEC 30   // chu kỳ kiểm tra (giây). 0 = tắt
-#define ACCEL_REINIT_SEC 300  // không có cảm biến: thử khởi tạo lại mỗi ngần này giây
-#define ACCEL_FAIL_MAX 3      // số lần liên tiếp lỗi I2C / sai WHO_AM_I thì coi là hỏng
-#define ACCEL_STUCK_MAX 10    // số lần liên tiếp X/Y/Z thô y hệt nhau thì coi là treo dữ liệu
-#define ACCEL_G_MIN_MG 400    // |g| ngoài [MIN, MAX] liên tiếp ACCEL_BAD_G_MAX lần -> lỗi
+#define ACCEL_LOG_SEC 10 // While awake: log X/Y/Z (mg) every this many seconds to check mounting. 0 = off
+/* LIS3DSH health check while awake (app_nasa.c AccelHealthPoll, inspect with sa,43):
+ * WHO_AM_I, CTRL_REG4 still correct (lost = chip reset from a voltage dip), data not
+ * stuck, |g| reasonable. Error -> re-init; sensor missing -> retry periodically. */
+#define ACCEL_HEALTH_SEC 30   // check interval (seconds). 0 = off
+#define ACCEL_REINIT_SEC 300  // no sensor: retry init every this many seconds
+#define ACCEL_FAIL_MAX 3      // consecutive I2C errors / wrong WHO_AM_I then treat as failed
+#define ACCEL_STUCK_MAX 10    // consecutive identical raw X/Y/Z then treat as stuck data
+#define ACCEL_G_MIN_MG 400    // |g| outside [MIN, MAX] for ACCEL_BAD_G_MAX consecutive times -> error
 #define ACCEL_G_MAX_MG 1800
 #define ACCEL_BAD_G_MAX 5
-/* Đang ngủ: thức khi rung / bị dời. Lúc vào ngủ nạp SM1 với ngưỡng = trục lớn
- * nhất lúc đứng yên + MOTION_WAKE_DELTA_MG; INT1 chốt đến khi SleepPoll đọc
- * OUTS1 (mỗi vòng ngủ 5 s nên một lần rung ngắn chỉ tính 1 ngắt). Đủ
- * MOTION_WAKE_EVENTS ngắt trong MOTION_WAKE_WINDOW_SEC giây thì thức hẳn —
- * đóng cửa / xe khác chạy qua chỉ 1 ngắt, bị kéo / chở thì rung liên tục. */
-/* Ba giá trị dưới là mặc định, chỉnh được bằng lệnh 43 (lưu cấu hình) */
+/* While sleeping: wake on vibration / movement. On entering sleep, arm SM1 with threshold = largest
+ * axis while stationary + MOTION_WAKE_DELTA_MG; INT1 stays latched until SleepPoll reads
+ * OUTS1 (each sleep loop is 5 s so a short vibration counts as 1 interrupt). After
+ * MOTION_WAKE_EVENTS interrupts within MOTION_WAKE_WINDOW_SEC seconds, fully wake —
+ * a door slam / another vehicle passing is only 1 interrupt; being towed / carried vibrates continuously. */
+/* The three values below are defaults, adjustable with command 43 (saved in config) */
 #define MOTION_WAKE_DELTA_MG 150
-#define MOTION_WAKE_DELTA_MG_MIN 30        // dưới mức này nhiễu cảm biến + rung nền dễ báo giả
-#define MOTION_WAKE_DELTA_MG_MAX 900       // ngưỡng tối đa 127 LSB x 15,6 mg ~ 1980 mg tính cả trọng lực
+#define MOTION_WAKE_DELTA_MG_MIN 30        // below this, sensor noise + background vibration easily false-trigger
+#define MOTION_WAKE_DELTA_MG_MAX 900       // max threshold 127 LSB x 15.6 mg ~ 1980 mg including gravity
 #define MOTION_WAKE_EVENTS 3
 #define MOTION_WAKE_EVENTS_MIN 1
 #define MOTION_WAKE_EVENTS_MAX 20
 #define MOTION_WAKE_WINDOW_SEC 60
 #define MOTION_WAKE_WINDOW_SEC_MIN 10
 #define MOTION_WAKE_WINDOW_SEC_MAX 600
-/* Nghiêng lúc ngủ: mỗi SLEEP_POLL_SEC đọc véc-tơ trọng lực, lệch so với lúc vào
- * ngủ quá ngần này độ (đọc lại sau 1 s vẫn lệch) thì thức — bắt xe bị cẩu / kéo
- * êm không đủ rung. 0 = tắt. Đi theo bật / tắt thức khi rung (lệnh 43) */
+/* Tilt while sleeping: every SLEEP_POLL_SEC read the gravity vector; if it differs from the
+ * sleep-entry vector by more than this many degrees (still different after a 1 s re-read) then wake — catches a vehicle being lifted / towed
+ * smoothly without enough vibration. 0 = off. Follows vibration-wake enable / disable (command 43) */
 #define MOTION_TILT_DEG 8
-#define MOTION_TILT_SAMPLES 4              // số mẫu trung bình mỗi lần đọc (25 Hz: 160 ms)
-/* Xe di chuyển khi tắt ACC (bị đẩy / kéo / chở): dây ACC tắt (accMode 1, hoặc 2
- * đã từng thấy dây bật) mà vận tốc GPS (fix thật) > ngưỡng lệnh 10 liên tục
- * NOACC_MOVE_CONFIRM_SEC giây và đã rời chỗ đỗ >= NOACC_MOVE_MIN_DIST_M mét
- * (chưa có chỗ đỗ thì chờ gấp 3 lần). Khi đó: gửi !NASA,2 ngay, chu kỳ gửi như
- * lúc chạy, không ngủ; SMS cảnh báo tới số chủ xe 1, 2 (lệnh 17, 18). Hết khi
- * đứng yên NOACC_MOVE_END_SEC giây hoặc ACC bật */
+#define MOTION_TILT_SAMPLES 4              // average sample count per read (25 Hz: 160 ms)
+/* Vehicle moving with ACC off (pushed / towed / carried): ACC wire off (accMode 1, or 2
+ * after the wire has been seen on) and GPS speed (real fix) > command 10 threshold continuously
+ * for NOACC_MOVE_CONFIRM_SEC seconds and has left the parking spot by >= NOACC_MOVE_MIN_DIST_M meters
+ * (if no parking spot yet, wait 3x as long). Then: send !NASA,2 immediately, send interval as
+ * while moving, do not sleep; warning SMS to owner numbers 1, 2 (commands 17, 18). Ends when
+ * stationary for NOACC_MOVE_END_SEC seconds or ACC turns on */
 #define NOACC_MOVE_ENABLE 1
 #define NOACC_MOVE_CONFIRM_SEC 10
 #define NOACC_MOVE_MIN_DIST_M 50
 #define NOACC_MOVE_END_SEC 300
 #define NOACC_MOVE_SMS_ENABLE 1
-#define NOACC_MOVE_SMS_MIN_SEC 1800        // tối thiểu giữa 2 lần SMS cảnh báo (kéo xe dừng / đi nhiều lần)
+#define NOACC_MOVE_SMS_MIN_SEC 1800        // minimum interval between warning SMS (vehicle towed stop / go multiple times)
 
-/* Bitmask trạng thái thiết bị (Protocol RV26 — bản tin 2/7) */
+/* Device status bitmask (RV26 protocol — frames 2/7) */
 #define ST_GPS (1u << 0)
 #define ST_FLASH_OK (1u << 1)
 #define ST_ACC (1u << 2)

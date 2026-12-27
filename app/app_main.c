@@ -1,11 +1,11 @@
 /**
   ******************************************************************************
   * @file    app_main.c
-  * @brief   Khởi động ứng dụng NASA Tracking: APP_Main() khởi tạo và tạo các task
+  * @brief   NASA Tracking application startup: APP_Main() initializes and creates the tasks
   *
-  * Lưu ý: File này KHÔNG #include header nào của SDK (kể cả api_map.h).
-  * Điểm vào của SDK (userSpaceEntry, ApiMapInit) nằm ở port/<chip>/port_entry.c,
-  * gọi APP_Main() sau khi nạp xong bảng hàm SDK.
+  * Note: This file does NOT #include any SDK header (including api_map.h).
+  * The SDK entry point (userSpaceEntry, ApiMapInit) is in port/<chip>/port_entry.c,
+  * and calls APP_Main() after the SDK function table is loaded.
   ******************************************************************************
   */
 
@@ -39,7 +39,7 @@
 static HalTaskRef_t gSmsRecvTask = NULL;
 static uint8_t      gSmsRecvTaskStack[1024 * 8];
 static HalSmsRspQ_t gSmsMsgQueue = NULL;
-// Task nhận SMS
+// SMS receive task
 static void SmsReceiverTask(void *argv)
 {
     HalSmsUrcEvent_t evt;
@@ -47,24 +47,24 @@ static void SmsReceiverTask(void *argv)
 
     HAL_LOG("SmsReceiverTask start");
 
-    /* Tao URC queue noi bo */
+    /* Create internal URC queue */
     if (HAL_SMS_CreateUrcQueue(&gSmsMsgQueue) != 0) return;
 
-    /* Doi SIM san sang va cau hinh CNMI */
+    /* Wait for SIM ready and configure CNMI */
     if (SMS_EnsureReady() != 0) {
         HAL_LOG("SmsReceiverTask: SMS modem config fail (continue)");
     }
 
-    /* Dang ky nhan URC SMS */
+    /* Register to receive SMS URCs */
     HAL_SMS_RegisterUrc(gSmsMsgQueue, HAL_SMS_URC_MASK_NEW | HAL_SMS_URC_MASK_FLASH);
     HAL_OS_TaskSleep(200);
 
     while (1) {
-        /* Rút / cắm SIM không có URC: hỏi định kỳ (tự giới hạn tần suất). Ngủ sâu
-         * thì sóng tắt (CFUN=4): không hỏi, tránh nhầm là rút SIM rồi bật / tắt sóng */
+        /* SIM insert / remove without URC: poll periodically (self rate-limited). Deep sleep
+         * turns radio off (CFUN=4): do not poll, to avoid mistaking it for SIM removal then toggling radio */
         if (!NASA_IsSleeping()) SIM_Poll();
 
-        /* Ngủ sâu: chờ 60 s / vòng (không có SMS vì sóng tắt) */
+        /* Deep sleep: wait 60 s / loop (no SMS because radio is off) */
         if (HAL_SMS_RecvUrc(gSmsMsgQueue, &evt,
                             NASA_IsSleeping() ? SLEEP_IDLE_TASK_SEC * HAL_TICKS_PER_SEC : HAL_TICKS_PER_SEC) != 0)
             continue;
@@ -95,7 +95,7 @@ static void sTask_NasaReport(void *argv)
 }
 
 /**
- * Khởi động ứng dụng: gọi một lần từ điểm vào của port, sau khi SDK sẵn sàng.
+ * Application startup: called once from the port entry point after the SDK is ready.
  */
 void APP_Main(void)
 {
@@ -103,29 +103,29 @@ void APP_Main(void)
     HAL_OS_TaskSleep(APP_STARTUP_DELAY_SEC * HAL_TICKS_PER_SEC);
     HAL_LOG("==== NASA FW %s HW %s A7677S ====", NASA_FW_CODE, NASA_HW_CODE);
 
-    EN25_Init();    // Khoi tao Flash
-    CFG_Init();     // Khoi tao cau hinh (truoc LIS3DSH: na,43,off co the da tat cam bien)
+    EN25_Init();    // Initialize Flash
+    CFG_Init();     // Initialize config (before LIS3DSH: na,43,off may already have disabled the sensor)
     if (!CFG_GetAccelEnabled()) {
         HAL_LOG("[LIS3DSH] disabled (na,43,off) -> power down %s", LIS3DSH_PowerDown() == 0 ? "OK" : "fail");
-    } else if (LIS3DSH_Init() == 0) { // Khoi tao cam bien gia toc (khong co thi chay nhu cu)
+    } else if (LIS3DSH_Init() == 0) { // Initialize accelerometer (if absent, run as before)
         int16_t d[3] = {0};
         int st = LIS3DSH_SelfTest(d);
         HAL_LOG("[LIS3DSH] self-test %s: dX=%d dY=%d dZ=%d mg",
                 st == 0 ? "PASS" : (st > 0 ? "OUT OF RANGE" : "ERROR"), d[0], d[1], d[2]);
     }
-    GPS_Init();     // Khoi tao GPS
-    SMS_Init();     // Khoi tao SMS
+    GPS_Init();     // Initialize GPS
+    SMS_Init();     // Initialize SMS
 
-    /* Khoi tao mang qua HAL -- khong goi sAPI_NetworkInit truc tiep */
-    HAL_NET_Init(); // Khoi tao mang
-    HAL_NET_NitzEnable();// Khoi tao NITZ
-    HAL_GNSS_SetMode(CFG_GetGnssMode()); // He ve tinh da luu (lenh 3), ap dung khi bat GNSS
-    HAL_GNSS_SetStaticHold(GNSS_STATIC_HOLD_CMS); // Chip giu vi tri khi dung yen
-    HAL_GNSS_SetNoUrcRestartSec(GNSS_NO_URC_RESTART_SEC); // Tu bat lai GNSS khi chip im lang
-    HAL_GNSS_UrcListenerStart(); // Khoi tao GPS URC
+    /* Initialize network via HAL -- do not call sAPI_NetworkInit directly */
+    HAL_NET_Init(); // Initialize network
+    HAL_NET_NitzEnable();// Initialize NITZ
+    HAL_GNSS_SetMode(CFG_GetGnssMode()); // Saved constellation (cmd 3), applied when GNSS is powered on
+    HAL_GNSS_SetStaticHold(GNSS_STATIC_HOLD_CMS); // Chip holds position while stationary
+    HAL_GNSS_SetNoUrcRestartSec(GNSS_NO_URC_RESTART_SEC); // Restart GNSS when the chip goes silent
+    HAL_GNSS_UrcListenerStart(); // Initialize GPS URC
 
-    INDICATION_TaskStart(); // Khoi tao LED
-    COM_TaskStart();        // Cau hinh qua cong COM ao USB (na,... / sa,...)
+    INDICATION_TaskStart(); // Initialize LEDs
+    COM_TaskStart();        // Configuration over USB virtual COM (na,... / sa,...)
 
     if (s_nasaReportTaskRef == NULL) {
         if (HAL_OS_TaskCreate(&s_nasaReportTaskRef, s_nasaReportTaskStack,
@@ -137,7 +137,7 @@ void APP_Main(void)
             HAL_LOG("[NASA Reporter] create task OK");
         }
     }
-    // Task nhận SMS
+    // SMS receive task
     if (HAL_OS_TaskCreate(&gSmsRecvTask, gSmsRecvTaskStack, sizeof(gSmsRecvTaskStack),
                           18, "SmsRecvTask", SmsReceiverTask, NULL) != 0) {
         gSmsRecvTask = NULL;
@@ -146,10 +146,10 @@ void APP_Main(void)
         HAL_LOG("SmsRecvTask create OK");
     }
 }
-/* Ghi đè abort() của thư viện C */
+/* Override C library abort() */
 void abort(void)
 {
-    /* Thiet bi khong nguoi truc: tu reset thay vi treo vinh vien */
+    /* Unattended device: self-reset instead of hanging forever */
     HAL_LOG("abort!!! -> SysReset");
     NASA_SysReset(RST_CAUSE_ABORT);
     while (1);
